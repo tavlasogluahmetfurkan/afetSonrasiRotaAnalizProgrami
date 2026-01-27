@@ -41,7 +41,7 @@ This project uses **actual earthquake data** sourced from Kaggle:
 ### Data Usage in the Application
 - **Earthquake Simulation**: Real epicenter coordinates and magnitudes are used to simulate damage zones
 - **Algorithm Benchmarking**: Large dataset enables meaningful performance comparisons between sorting algorithms
-- **Location Filtering**: Filter earthquakes by region (e.g., Turkey, İstanbul) for focused analysis
+- **Location and Magnitude Filtering**: Filter earthquakes by country and magnitude for focused analysis
 
 ---
 
