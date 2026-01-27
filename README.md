@@ -16,18 +16,18 @@ This is a **basic demonstration project** created for the **BMT317 Algorithms** 
 While this project serves as an educational demo, the **original concept** is far more ambitious:
 
 > **The goal is to create a real-time disaster response system that would:**
-> - 🚁 **Receive live data from drones** surveying damaged areas
-> - 🏚️ **Detect and mark damaged buildings** automatically
-> - 🚧 **Identify blocked or damaged roads/lanes** in real-time
-> - 🗺️ **Display damage information on an interactive map**
-> - 🔄 **Dynamically update and recalculate optimal routes** for emergency response teams
-> - 🚑 **Guide first responders** through the safest and fastest paths to victims
+> - **Receive live data from drones** surveying damaged areas
+> - **Detect and mark damaged buildings** automatically
+> - **Identify blocked or damaged roads/lanes** in real-time
+> - **Display damage information on an interactive map**
+> - **Dynamically update and recalculate optimal routes** for emergency response teams
+> - **Guide first responders** through the safest and fastest paths to victims
 
 This demo represents the **algorithmic foundation** that such a system would require, proving the concept with historical earthquake data and static simulations.
 
 ---
 
-## 📊 Real Earthquake Data from Kaggle
+## Real Earthquake Data from Kaggle
 
 This project uses **actual earthquake data** sourced from Kaggle:
 
@@ -45,7 +45,7 @@ This project uses **actual earthquake data** sourced from Kaggle:
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
