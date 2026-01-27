@@ -1,158 +1,94 @@
-# DisasterNav-V2
+# Afet Sonrası Rota Optimizasyon Sistemi
 
-**Next-Generation Disaster Response Navigation System**
+**Disaster Response Route Optimization System**
 
-A high-performance desktop application that simulates earthquake damage based on real historical data and calculates optimal evacuation routes using advanced graph algorithms.
+A desktop application demo that simulates earthquake damage using real historical earthquake data from Kaggle and calculates optimal evacuation routes using classic algorithms.
+
+## Project Overview
+
+### What This Project Is
+This is a **basic demonstration project** created for the **BMT317 Algorithms** course to showcase the implementation and comparison of fundamental algorithms including:
+- **Sorting Algorithms**: Bubble Sort, Merge Sort, Quick Sort
+- **Search Algorithms**: Linear Search, Binary Search  
+- **Pathfinding Algorithms**: Dijkstra's Algorithm, A* Search
+
+### The Bigger Vision
+While this project serves as an educational demo, the **original concept** is far more ambitious:
+
+> **The goal is to create a real-time disaster response system that would:**
+> - 🚁 **Receive live data from drones** surveying damaged areas
+> - 🏚️ **Detect and mark damaged buildings** automatically
+> - 🚧 **Identify blocked or damaged roads/lanes** in real-time
+> - 🗺️ **Display damage information on an interactive map**
+> - 🔄 **Dynamically update and recalculate optimal routes** for emergency response teams
+> - 🚑 **Guide first responders** through the safest and fastest paths to victims
+
+This demo represents the **algorithmic foundation** that such a system would require, proving the concept with historical earthquake data and static simulations.
 
 ---
 
-## 🎯 Project Overview
+## 📊 Real Earthquake Data from Kaggle
 
-DisasterNav-V2 is designed to:
-- **Simulate earthquake damage** using real OpenStreetMap data and historical earthquake records
-- **Calculate optimal evacuation routes** using multiple high-performance algorithms
-- **Visualize impact zones** on building footprints and street networks
-- **Support disaster response planning** with an intuitive, modern interface
+This project uses **actual earthquake data** sourced from Kaggle:
+
+| Dataset Info | Details |
+|--------------|---------|
+| **Source** | [USGS Earthquake Database on Kaggle](https://www.kaggle.com/datasets/usgs/earthquake-database) |
+| **File** | `data/earthquakes.csv` (~500MB) |
+| **Records** | Historical global earthquake events |
+| **Key Fields** | Time, Location, Latitude, Longitude, Magnitude, Depth |
+
+### Data Usage in the Application
+- **Earthquake Simulation**: Real epicenter coordinates and magnitudes are used to simulate damage zones
+- **Algorithm Benchmarking**: Large dataset enables meaningful performance comparisons between sorting algorithms
+- **Location Filtering**: Filter earthquakes by region (e.g., Turkey, İstanbul) for focused analysis
 
 ---
 
 ## 🛠️ Tech Stack
 
 | Component | Technology | Purpose |
-|-----------|-----------|---------|
+|-----------|------------|---------|
 | **GUI** | PyQt6 | Modern dark-themed desktop interface |
-| **Map Engine** | OSMnx | Download street networks & building footprints |
-| **Graph Processing** | Rustworkx | High-performance pathfinding algorithms |
-| **Geospatial** | GeoPandas | Handle spatial data and geometries |
-| **Data** | Pandas | Process earthquake CSV data |
-| **Optimization** | Numba | JIT compilation for math-heavy heuristics |
-| **Visualization** | PyQtGraph | Fast rendering for large datasets |
+| **Map Engine** | OSMnx + Folium | Real street network data from OpenStreetMap |
+| **Graph Processing** | NetworkX | Graph representation and pathfinding |
+| **Geospatial** | GeoPandas | Spatial data handling |
+| **Data Processing** | Pandas | Earthquake CSV data processing |
+| **Visualization** | Plotly + PyQtGraph | Charts and performance analysis |
 
----
+## Algorithms Implemented
 
-## 📁 Project Structure (MVC Pattern)
+### Sorting Algorithms
+| Algorithm | Time Complexity | Description |
+|-----------|-----------------|-------------|
+| **Bubble Sort** | O(n²) | Simple comparison-based sort for educational purposes |
+| **Merge Sort** | O(n log n) | Stable divide-and-conquer algorithm |
+| **Quick Sort** | O(n log n) avg | Fast in-place sorting with pivot partitioning |
 
-```
-DisasterNav-V2/
-├── app/
-│   ├── core/          # Mathematical logic, graph algorithms
-│   ├── data/          # OSM & CSV loaders, cache management
-│   └── ui/            # PyQt6 widgets, main window, map canvas
-├── assets/
-│   ├── icons/         # UI icons
-│   └── styles/        # Additional stylesheets
-├── data/              # Data files (cache, downloads)
-├── config.py          # Global configuration settings
-├── main.py            # Application entry point
-└── requirements.txt   # Python dependencies
-```
+### Search Algorithms
+| Algorithm | Time Complexity | Description |
+|-----------|-----------------|-------------|
+| **Linear Search** | O(n) | Sequential search through unsorted data |
+| **Binary Search** | O(log n) | Efficient search on sorted data |
 
----
+### Pathfinding Algorithms
+| Algorithm | Time Complexity | Description |
+|-----------|-----------------|-------------|
+| **Dijkstra** | O((V+E) log V) | Guaranteed shortest path using priority queue |
+| **A*** | O((V+E) log V) | Heuristic-guided search, faster for spatial graphs |
 
-## 🚀 Quick Start
+## Project Team
 
-### 1. Install Dependencies
+| Name | Student ID | Role |
+|------|------------|------|
+| **Zeren Kavaz** | 23181616065 | Developer |
+| **Furkan Tavlaşoğlu** | 23181616019 | Developer |
 
-```bash
-pip install -r requirements.txt
-```
+**Course**: BMT317 - Algorithms  
+**Project Type**: End of Term Project (Dönem Sonu Projesi)
 
-### 2. Run the Application
+## References
 
-```bash
-python main.py
-```
-
----
-
-## ⚙️ Configuration
-
-The `config.py` file contains all global settings:
-
-- **Default Location**: Kadıköy, Istanbul (coordinates: 40.9917, 29.0250)
-- **OSM Settings**: Network type, simplification options
-- **Algorithm Settings**: Default algorithm (Dijkstra), A* heuristic weight
-- **Damage Simulation**: Epicenter radius, damage zones, building vulnerability
-- **UI Theme**: Dark theme with customizable colors
-- **Performance**: Max nodes/edges, multiprocessing options
-
----
-
-## 🧩 Core Features (Planned)
-
-### 1. Map Data Loading
-- Download street networks using OSMnx for any location
-- Fetch building footprints from OpenStreetMap
-- Cache downloaded data for offline usage
-
-### 2. Damage Simulation
-- Load historical earthquake data from CSV
-- Calculate damage zones based on epicenter location
-- Apply building vulnerability factors
-- Mark damaged roads and blocked routes
-
-### 3. Pathfinding Algorithms
-- **Dijkstra's Algorithm**: Guaranteed shortest path
-- **A\* Algorithm**: Heuristic-optimized pathfinding
-- **Bellman-Ford**: Handle negative weights (e.g., one-way streets)
-- Numba-optimized distance calculations
-
-### 4. Visualization
-- Interactive map canvas with zoom/pan
-- Color-coded damage zones (critical/severe/moderate)
-- Highlighted evacuation routes
-- Building damage overlays
-
----
-
-## 📊 Default Location: Kadıköy, Istanbul
-
-- **Latitude**: 40.9917
-- **Longitude**: 29.0250
-- **Bounds**: 
-  - North: 41.0500
-  - South: 40.9500
-  - East: 29.1000
-  - West: 28.9500
-
-To change the default location, edit `DEFAULT_LOCATION` in `config.py`.
-
----
-
-## 🔧 Development Roadmap
-
-- [x] Project foundation and directory structure
-- [x] Configuration management
-- [x] Dark-themed UI stylesheet
-- [ ] OSMnx data loader implementation
-- [ ] Rustworkx graph conversion
-- [ ] Pathfinding algorithms (Dijkstra, A*, Bellman-Ford)
-- [ ] Damage simulation engine
-- [ ] PyQt6 main window and UI components
-- [ ] Map visualization with PyQtGraph
-- [ ] CSV earthquake data parser
-- [ ] Cache management system
-- [ ] Performance optimization with Numba
-
----
-
-## 📦 Python Requirements
-
-- Python 3.12+
-- See `requirements.txt` for all dependencies
-
----
-
-## 📝 License
-
-This project is developed for disaster response research and planning purposes.
-
----
-
-## 🆘 Support
-
-For questions or issues, please refer to the documentation or contact the development team.
-
----
-
-**Built with ❤️ for Disaster Response**
+- [Kaggle - USGS Earthquake Database](https://www.kaggle.com/datasets/usgs/earthquake-database)
+- [OpenStreetMap](https://www.openstreetmap.org/)
+- [OSMnx Documentation](https://osmnx.readthedocs.io/)
