@@ -1,7 +1,6 @@
 """Global constants for the application."""
 
 DEFAULT_LOCATION = "Moda, Kadikoy"
-BG_COLOR = "#202020"
-ROAD_COLOR = "#404040"
 WINDOW_TITLE = "Afet Rota Optimizasyon Sistemi"
-WINDOW_SIZE = (1200, 800)
+WINDOW_SIZE = (1280, 800)
+DAMAGE_RADIUS_M = 50.0

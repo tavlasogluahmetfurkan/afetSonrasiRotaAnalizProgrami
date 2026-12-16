@@ -50,11 +50,23 @@ This project uses **actual earthquake data** sourced from Kaggle:
 | Component | Technology | Purpose |
 |-----------|------------|---------|
 | **GUI** | PyQt6 | Modern dark-themed desktop interface |
-| **Map Engine** | OSMnx + Folium | Real street network data from OpenStreetMap |
+| **Map Engine** | OSMnx + Qt Graphics View | Real street network data from OpenStreetMap |
 | **Graph Processing** | NetworkX | Graph representation and pathfinding |
 | **Geospatial** | GeoPandas | Spatial data handling |
 | **Data Processing** | Pandas | Earthquake CSV data processing |
-| **Visualization** | Plotly + PyQtGraph | Charts and performance analysis |
+| **Visualization** | Qt (QPainter) | Charts and performance analysis, works offline |
+
+## Running
+
+Requires Python 3.12. On Windows:
+
+```
+py -3.12 -m venv venv
+venv\Scripts\python -m pip install -r requirements.txt
+venv\Scripts\python main.py
+```
+
+Run the tests with `venv\Scripts\python -m unittest`, and check the installed packages with `venv\Scripts\python venv_control.py`.
 
 ## Algorithms Implemented
 

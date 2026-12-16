@@ -1,177 +1,233 @@
-"""Interactive analysis dashboard with Plotly in a WebEngine view."""
+"""Algorithm comparison page with natively drawn charts (works offline)."""
 
 from __future__ import annotations
 
-import math
-import time
-from typing import Any, Dict
+from typing import List, Optional, Tuple
 
-import plotly.graph_objects as go
-import plotly.io as pio
-from plotly.subplots import make_subplots
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
+from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPainterPath
+from PyQt6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QStackedLayout,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
 
-from core.algorithms import astar_search, dijkstra_search
-
-# Apply a global dark template for all figures.
-pio.templates.default = "plotly_dark"
+from core.routing import Benchmark
+from ui import theme
 
 
-class AnalysisWindow(QWidget):
-    """Renders algorithm comparison charts as a Plotly dashboard."""
+def label(text: str = "", role: str = "", wrap: bool = False) -> QLabel:
+    widget = QLabel(text)
+    widget.setProperty("role", role)
+    widget.setWordWrap(wrap)
+    return widget
+
+
+class BarChart(QWidget):
+    """Horizontal bars from a zero baseline; each bar carries its name and value."""
+
+    BAR = 20
+    ROW = 52
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.browser = QWebEngineView()
+        self._rows: List[Tuple[str, float, str]] = []
+        self.setMouseTracking(True)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.browser)
+    def set_rows(self, rows: List[Tuple[str, float, str]]) -> None:
+        self._rows = rows
+        self.setFixedHeight(self.ROW * len(rows))
+        self.update()
 
-    def start_comparison_test(self, graph: Any, start_node: Any, end_node: Any) -> None:
-        if graph is None or start_node is None or end_node is None:
-            return
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        metrics = painter.fontMetrics()
+        value_width = max((metrics.horizontalAdvance(text) for *_, text in self._rows), default=0)
+        plot_width = self.width() - value_width - 12
+        largest = max((value for _, value, _ in self._rows), default=0) or 1
 
-        # Dijkstra metrics
-        t0 = time.perf_counter()
-        path_d, visit_d, len_d, _ = dijkstra_search(graph, start_node, end_node)
-        time_d = time.perf_counter() - t0
+        for index, (name, value, text) in enumerate(self._rows):
+            top = index * self.ROW
+            painter.setPen(QColor(theme.TEXT_MUTED))
+            painter.drawText(0, top + metrics.ascent(), name)
 
-        # A* metrics
-        t1 = time.perf_counter()
-        path_a, visit_a, len_a, _ = astar_search(graph, start_node, end_node)
-        time_a = time.perf_counter() - t1
+            width = max(plot_width * value / largest, 3)
+            bar = QRectF(0, top + 21, width, self.BAR)
+            # Rounded at the data end, square at the baseline.
+            shape = QPainterPath()
+            shape.setFillRule(Qt.FillRule.WindingFill)
+            shape.addRoundedRect(bar, 4, 4)
+            shape.addRect(QRectF(0, bar.top(), min(width, 5) / 2, self.BAR))
+            painter.fillPath(shape, QColor(theme.SERIES[name]))
 
-        dijkstra_metrics = self._build_metrics("Dijkstra", visit_d, time_d, len_d, path_d)
-        astar_metrics = self._build_metrics("A*", visit_a, time_a, len_a, path_a)
+            painter.setPen(QColor(theme.TEXT))
+            baseline = bar.center().y() + (metrics.ascent() - metrics.descent()) / 2
+            painter.drawText(int(width + 8), int(baseline), text)
 
-        self.update_charts(dijkstra_metrics, astar_metrics)
+        painter.setPen(QColor(theme.LINE))
+        painter.drawLine(0, 16, 0, self.height())
 
-    def _build_metrics(
-        self, name: str, visited: int, time_s: float, path_len: float, path: Any
-    ) -> Dict[str, Any]:
-        # Derive lightweight metrics; memory estimate is heuristic.
-        memory_mb = max(0.001, visited * 0.002)
-        efficiency = self._compute_efficiency(time_s, visited, path_len)
-        return {
-            "name": name,
-            "visited": visited,
-            "time_s": time_s,
-            "memory_mb": memory_mb,
-            "efficiency": efficiency,
-            "path_len": path_len,
-            "node_hops": len(path) if path is not None else 0,
-        }
+    def mouseMoveEvent(self, event) -> None:
+        row = int(event.position().y() // self.ROW)
+        if 0 <= row < len(self._rows):
+            name, _, text = self._rows[row]
+            QToolTip.showText(event.globalPosition().toPoint(), f"{name}: {text}", self)
 
-    def _compute_efficiency(self, time_s: float, visited: int, path_len: float) -> float:
-        # Simple composite score favoring shorter time, fewer visits, and shorter path.
-        safe_time = max(time_s, 1e-6)
-        safe_visits = max(visited, 1)
-        safe_path = max(path_len, 1e-3)
-        score = 1000.0 / (safe_time * math.log(safe_visits + 1) * safe_path)
-        return max(min(score, 100.0), 0.0)
 
-    def update_charts(self, dijkstra_metrics: Dict[str, Any], astar_metrics: Dict[str, Any]) -> None:
-        fig = make_subplots(
-            rows=2,
-            cols=2,
-            specs=[
-                [{"type": "xy"}, {"type": "xy"}],
-                [{"type": "xy"}, {"type": "indicator"}],
-            ],
-            subplot_titles=(
-                "Search Effort",
-                "Memory Usage",
-                "Time Performance",
-                "Efficiency Score",
-            ),
+class AnalysisView(QWidget):
+    """Compares the algorithms on the selected route."""
+
+    back_requested = pyqtSignal()
+    rerun_requested = pyqtSignal()
+
+    CHARTS = (
+        ("Ziyaret edilen düğüm", "Aramanın taradığı alan"),
+        ("Çalışma süresi", "15 çalıştırmanın ortancası"),
+        ("En yüksek bellek", "Arama sırasında ayrılan bellek"),
+    )
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._stack = QStackedLayout(self)
+        self._stack.addWidget(self._build_empty())
+        self._stack.addWidget(self._build_results())
+
+    def _build_empty(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.addStretch()
+        box.addWidget(label("Karşılaştırılacak rota yok", "title"), 0, Qt.AlignmentFlag.AlignHCenter)
+        self._empty_text = label("", "muted")
+        box.addWidget(self._empty_text, 0, Qt.AlignmentFlag.AlignHCenter)
+        back = QPushButton("Haritaya dön")
+        back.clicked.connect(self.back_requested)
+        box.addSpacing(8)
+        box.addWidget(back, 0, Qt.AlignmentFlag.AlignHCenter)
+        box.addStretch()
+        return page
+
+    def _build_results(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(28, 24, 28, 24)
+        box.setSpacing(16)
+
+        header = QHBoxLayout()
+        header.addWidget(label("Dijkstra ve A* aynı rotada", "title"), 1)
+        rerun = QPushButton("Yeniden ölç")
+        rerun.clicked.connect(self.rerun_requested)
+        header.addWidget(rerun)
+        box.addLayout(header)
+
+        self._summary = label("", wrap=True)
+        box.addWidget(self._summary)
+
+        charts = QHBoxLayout()
+        charts.setSpacing(16)
+        self._charts = []
+        for title, note in self.CHARTS:
+            card = QFrame()
+            card.setObjectName("card")
+            card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+            inner = QVBoxLayout(card)
+            inner.setContentsMargins(18, 16, 18, 10)
+            inner.addWidget(label(title, "heading"))
+            inner.addWidget(label(note, "muted", wrap=True))
+            inner.addStretch()
+            inner.addSpacing(10)
+            chart = BarChart()
+            inner.addWidget(chart)
+            self._charts.append(chart)
+            charts.addWidget(card, 1)
+        box.addLayout(charts)
+
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(
+            ["Algoritma", "Düğüm", "Süre (ms)", "Bellek (KB)", "Düğümler arası yol"]
+        )
+        self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(36)
+        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self._table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._table.setShowGrid(False)
+        self._table.setFixedHeight(114)
+        box.addWidget(self._table)
+        box.addStretch()
+        return page
+
+    def show_empty(self, reason: str) -> None:
+        self._empty_text.setText(reason)
+        self._stack.setCurrentIndex(0)
+
+    def show_results(self, rows: List[Benchmark]) -> None:
+        self._summary.setText(self._describe(rows))
+        number = theme.format_number
+        self._charts[0].set_rows([(r.algorithm, r.visited, number(r.visited)) for r in rows])
+        self._charts[1].set_rows(
+            [(r.algorithm, r.time_ms, f"{number(r.time_ms, 2)} ms") for r in rows]
+        )
+        self._charts[2].set_rows(
+            [(r.algorithm, r.memory_kb, f"{number(r.memory_kb)} KB") for r in rows]
         )
 
-        neon_blue = "#00eaff"
-        neon_pink = "#ff2dac"
+        self._table.setRowCount(len(rows))
+        for row, r in enumerate(rows):
+            cells = (
+                r.algorithm,
+                number(r.visited),
+                number(r.time_ms, 2),
+                number(r.memory_kb),
+                theme.format_distance(r.road_m),
+            )
+            for column, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                side = Qt.AlignmentFlag.AlignLeft if column == 0 else Qt.AlignmentFlag.AlignRight
+                item.setTextAlignment(side | Qt.AlignmentFlag.AlignVCenter)
+                self._table.setItem(row, column, item)
+        for column in range(self._table.columnCount()):
+            side = Qt.AlignmentFlag.AlignLeft if column == 0 else Qt.AlignmentFlag.AlignRight
+            self._table.horizontalHeaderItem(column).setTextAlignment(
+                side | Qt.AlignmentFlag.AlignVCenter
+            )
+        self._stack.setCurrentIndex(1)
 
-        # Search effort (visited nodes)
-        fig.add_trace(
-            go.Bar(
-                x=[dijkstra_metrics["name"], astar_metrics["name"]],
-                y=[dijkstra_metrics["visited"], astar_metrics["visited"]],
-                marker_color=[neon_pink, neon_blue],
-                name="Search Effort",
-                customdata=[
-                    [dijkstra_metrics["name"], dijkstra_metrics["visited"], "Orta"],
-                    [astar_metrics["name"], astar_metrics["visited"], "Yüksek"],
-                ],
-                hovertemplate="Algoritma: %{customdata[0]}<br>Değer: %{customdata[1]} Node<br>Verimlilik: %{customdata[2]}",
-            ),
-            row=1,
-            col=1,
-        )
+    @staticmethod
+    def _describe(rows: List[Benchmark]) -> str:
+        dijkstra, astar = rows
+        if not dijkstra.success:
+            return (
+                "Hedefe açık yol yok. İki algoritma da ulaşabildiği bütün düğümleri taradı, "
+                "bu yüzden A* burada avantaj sağlamaz."
+            )
 
-        # Memory usage (heuristic MB)
-        fig.add_trace(
-            go.Bar(
-                x=[dijkstra_metrics["name"], astar_metrics["name"]],
-                y=[dijkstra_metrics["memory_mb"], astar_metrics["memory_mb"]],
-                marker_color=[neon_blue, neon_pink],
-                name="Memory (MB)",
-                customdata=[
-                    [dijkstra_metrics["name"], dijkstra_metrics["memory_mb"], "Tahmini"],
-                    [astar_metrics["name"], astar_metrics["memory_mb"], "Tahmini"],
-                ],
-                hovertemplate="Algoritma: %{customdata[0]}<br>Değer: %{y:.3f} MB<br>Verimlilik: %{customdata[2]}",
-            ),
-            row=1,
-            col=2,
-        )
+        def change(new: float, old: float) -> Optional[int]:
+            return round((new / old - 1) * 100) if old else None
 
-        # Time performance (horizontal bar)
-        fig.add_trace(
-            go.Bar(
-                y=[dijkstra_metrics["name"], astar_metrics["name"]],
-                x=[dijkstra_metrics["time_s"], astar_metrics["time_s"]],
-                marker_color=[neon_pink, neon_blue],
-                name="Time (s)",
-                orientation="h",
-                customdata=[
-                    [dijkstra_metrics["name"], dijkstra_metrics["time_s"], "Orta"],
-                    [astar_metrics["name"], astar_metrics["time_s"], "Yüksek"],
-                ],
-                hovertemplate="Algoritma: %{customdata[0]}<br>Değer: %{x:.3f} sn<br>Verimlilik: %{customdata[2]}",
-            ),
-            row=2,
-            col=1,
-        )
-
-        # Efficiency gauge
-        fig.add_trace(
-            go.Indicator(
-                mode="gauge+number",
-                value=astar_metrics["efficiency"],
-                gauge={
-                    "axis": {"range": [0, 100]},
-                    "bar": {"color": neon_blue},
-                    "steps": [
-                        {"range": [0, 40], "color": "#4b4b4b"},
-                        {"range": [40, 70], "color": "#7f1a55"},
-                        {"range": [70, 100], "color": "#144b5a"},
-                    ],
-                },
-                title={"text": "Efficiency"},
-                number={"suffix": " %"},
-                name="Efficiency",
-            ),
-            row=2,
-            col=2,
-        )
-
-        fig.update_layout(
-            showlegend=False,
-            height=700,
-            margin=dict(l=40, r=40, t=80, b=40),
-            paper_bgcolor="rgba(0,0,0,1)",
-            plot_bgcolor="rgba(0,0,0,1)",
-        )
-
-        html_content = fig.to_html(include_plotlyjs="cdn")
-        self.browser.setHtml(html_content)
+        nodes, speed = change(astar.visited, dijkstra.visited), change(astar.time_ms, dijkstra.time_ms)
+        text = "İki algoritma da aynı uzunlukta rotayı buldu. "
+        if nodes:
+            text += f"A*, Dijkstra'dan %{abs(nodes)} daha {'az' if nodes < 0 else 'çok'} düğüm ziyaret etti"
+        else:
+            text += "İkisi de aynı sayıda düğüm ziyaret etti"
+        if speed and abs(speed) >= 5:  # smaller gaps are measurement noise
+            text += f" ve %{abs(speed)} daha {'kısa' if speed < 0 else 'uzun'} sürdü."
+        else:
+            text += " ve neredeyse aynı sürede bitti."
+        if speed and speed >= 5 and nodes and nodes < 0:
+            text += (
+                " A* her düğüm için hedefe uzaklık da hesaplar; kısa rotalarda bu ek iş "
+                "daha az düğüm gezmenin kazancını aşabilir."
+            )
+        return text

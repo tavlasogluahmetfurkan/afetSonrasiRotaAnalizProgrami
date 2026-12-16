@@ -2,537 +2,560 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from datetime import datetime
+from typing import Dict, Optional, Tuple
 
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMainWindow,
+    QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QStackedWidget,
-    QTextEdit,
-    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
-from config import DEFAULT_LOCATION, WINDOW_SIZE, WINDOW_TITLE
-from core.algorithms import astar_search, dijkstra_search
-from core.coordinate_sys import CoordinateTransformer, GeoPoint
-from core.data_manager import (
-    get_nearest_edge_point,
-    load_buildings,
-    load_graph,
-    block_area,
-    apply_damage_area,
-    reset_graph_weights,
-    reset_graph_state,
-    reset_graph_damage,
-    simulate_scattered_damage,
-)
+from config import DAMAGE_RADIUS_M, DEFAULT_LOCATION, WINDOW_SIZE, WINDOW_TITLE
+from core.algorithms import ALGORITHMS
+from core.data_manager import MAX_SNAP_DISTANCE_M, RoadNetwork, Snap
+from core.routing import Route, benchmark, plan_route
+from ui import theme
+from ui.analysis_window import AnalysisView, label
+from ui.loader import MapLoader
 from ui.map_canvas import InteractiveMap
-from ui.analysis_window import AnalysisWindow
+
+START, END = "A", "B"
+PANEL_WIDTH = 340
+PANEL_TEXT_WIDTH = PANEL_WIDTH - 2 * 18 - 12  # minus margins and scroll bar
+POINT_NAMES = {START: "Başlangıç", END: "Bitiş"}
+
+
+def divider() -> QFrame:
+    line = QFrame()
+    line.setObjectName("divider")
+    return line
+
+
+def segmented(names) -> Tuple[QHBoxLayout, QButtonGroup]:
+    """Two joined buttons of which exactly one is on."""
+
+    row = QHBoxLayout()
+    row.setSpacing(0)
+    group = QButtonGroup()
+    for index, name in enumerate(names):
+        button = QPushButton(name)
+        button.setCheckable(True)
+        button.setChecked(index == 0)
+        button.setProperty("segment", "first" if index == 0 else "last")
+        group.addButton(button, index)
+        row.addWidget(button, 1)
+    return row, group
 
 
 class OperationWindow(QMainWindow):
-    """Primary application window with operation and analysis pages."""
+    """Control panel on the left; map or analysis on the right."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(WINDOW_TITLE)
+        self.setStyleSheet(theme.STYLESHEET)
         self.resize(*WINDOW_SIZE)
+        self.setMinimumSize(960, 600)
 
-        self.stacked = QStackedWidget()
-        self.setCentralWidget(self.stacked)
+        self.network: Optional[RoadNetwork] = None
+        self.points: Dict[str, Tuple[float, float]] = {}
+        self.route: Optional[Route] = None
+        self._mode: Optional[str] = None  # START, END, "damage" or None
 
-        self.graph = None
-        self.transformer = None
-        self.buildings = None
-        self.current_algorithm = "dijkstra"  # or "astar"
-        self._pick_mode = None  # "start" or "end"
-        self.start_node = None
-        self.end_node = None
-        self.start_click_coord = None
-        self.end_click_coord = None
-        self.start_road_point = None
-        self.end_road_point = None
-        self.damage_active = False
-
-        self.operations_page = self._build_operations_page()
-        self.analysis_page = self._build_analysis_page()
-
-        self.stacked.addWidget(self.operations_page)
-        self.stacked.addWidget(self.analysis_page)
-
-        self._build_menu()
-        self._ensure_graph_loaded()
-
-    def _build_menu(self) -> None:
-        view_menu = self.menuBar().addMenu("Görünüm")
-
-        op_action = view_menu.addAction("Operasyon")
-        op_action.triggered.connect(lambda: self.stacked.setCurrentIndex(0))
-
-        analysis_action = view_menu.addAction("Analiz")
-        analysis_action.triggered.connect(lambda: self._open_analysis(True))
-
-    def _build_operations_page(self) -> QWidget:
-        container = QWidget()
-        layout = QHBoxLayout(container)
+        content = QWidget()
+        content.setObjectName("content")
+        layout = QHBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self._build_panel())
+        layout.addWidget(self._build_pages(), 1)
+        self.setCentralWidget(content)
 
-        self.map_view = InteractiveMap()
-        self.map_view.setMinimumWidth(int(WINDOW_SIZE[0] * 0.7))
-        self.map_view.coordinateClicked.connect(self._on_map_click)
-        self.map_view.map_clicked.connect(self.handle_map_click)
-        self.map_view.damage_requested.connect(self.handle_damage_request)
-        self.map_view.set_mode(self.map_view.MODE_NAVIGATION)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, lambda: self._set_mode(None))
 
-        controls = self._build_controls()
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(self._show_mode_hint)
 
-        layout.addWidget(self.map_view, 3)
-        layout.addWidget(controls, 1)
+        self.loader = MapLoader(self)
+        self.loader.loaded.connect(self._on_map_loaded)
+        self.loader.failed.connect(self._on_map_failed)
+        self._load_map()
 
-        return container
+    # --- Layout -----------------------------------------------------------
 
-    def _build_controls(self) -> QWidget:
+    def _build_panel(self) -> QWidget:
         panel = QWidget()
-        vbox = QVBoxLayout(panel)
-        vbox.setContentsMargins(6, 6, 6, 6)
-        vbox.setSpacing(6)
+        panel.setObjectName("panel")
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(18, 18, 18, 18)
+        box.setSpacing(10)
 
-        self.start_input = QLineEdit()
-        self.start_input.setPlaceholderText("Başlangıç (lat, lon)")
+        box.addWidget(label("Afet rota planlama", "title"))
+        box.addWidget(label(DEFAULT_LOCATION, "muted"))
+        tabs, self.page_group = segmented(["Harita", "Analiz"])
+        self.page_group.idClicked.connect(self._show_page)
+        box.addLayout(tabs)
+        box.addWidget(divider())
 
-        self.start_select_btn = QPushButton("Başlangıç Seç")
-        self.start_select_btn.clicked.connect(self._enable_start_pick)
+        # Everything that needs a loaded map is enabled together.
+        self.controls = QWidget()
+        inner = QVBoxLayout(self.controls)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(10)
+        self._build_route_section(inner)
+        inner.addWidget(divider())
+        self._build_damage_section(inner)
+        self.controls.setEnabled(False)
+        box.addWidget(self.controls)
+        box.addWidget(divider())
+        self._build_result_section(box)
 
-        self.end_input = QLineEdit()
-        self.end_input.setPlaceholderText("Bitiş (lat, lon)")
-
-        self.end_select_btn = QPushButton("Bitiş Seç")
-        self.end_select_btn.clicked.connect(self._enable_end_pick)
-
-        self.analysis_button = QPushButton("ANALİZ ET")
-        self.analysis_button.clicked.connect(lambda: self._open_analysis(True))
-
-        self.damage_button = QPushButton("Hasar Modu")
-        self.damage_button.setCheckable(True)
-        self.damage_button.setStyleSheet(
-            "QPushButton {background:#666; color:white;} QPushButton:checked {background:#e53935; color:white;}"
-        )
-        self.damage_button.toggled.connect(self._toggle_damage_mode)
-
-        self.reset_damage_button = QPushButton("Hasarları Temizle")
-        self.reset_damage_button.clicked.connect(self._reset_damages)
-
-        self.random_disaster_button = QPushButton("Rastgele Deprem Simülasyonu")
-        self.random_disaster_button.clicked.connect(self._simulate_random_disaster)
-
-        self.compute_button = QPushButton("ROTA HESAPLA")
-        self.compute_button.setMinimumHeight(48)
-        self.compute_button.clicked.connect(self.run_algorithm)
-
-        self.log_view = QTextEdit()
+        self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(70)
+        self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.log_view.setMaximumBlockCount(500)
+        self.log_view.setAccessibleName("Olay günlüğü")
+        box.addWidget(label("Olay günlüğü", "muted"))
+        box.addWidget(self.log_view, 1)
 
-        vbox.addWidget(self.start_input)
-        vbox.addWidget(self.start_select_btn)
-        vbox.addWidget(self.end_input)
-        vbox.addWidget(self.end_select_btn)
-        vbox.addWidget(self.analysis_button)
-        vbox.addWidget(self.damage_button)
-        vbox.addWidget(self.reset_damage_button)
-        vbox.addWidget(self.random_disaster_button)
-        vbox.addWidget(self.compute_button)
-        vbox.addWidget(self.log_view, 1)
+        scroll = QScrollArea()
+        scroll.setObjectName("panelScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(PANEL_WIDTH)
+        scroll.setWidget(panel)
+        return scroll
 
-        return panel
+    def _build_route_section(self, box: QVBoxLayout) -> None:
+        self.inputs: Dict[str, QLineEdit] = {}
+        self.pick_buttons: Dict[str, QPushButton] = {}
 
-    def _build_analysis_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        self.analysis_view = AnalysisWindow()
-        layout.addWidget(self.analysis_view)
-        return page
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        for row, key in enumerate((START, END)):
+            name = POINT_NAMES[key]
+            field = QLineEdit()
+            field.setPlaceholderText(f"{name}: enlem, boylam")
+            field.setAccessibleName(f"{name} koordinatı")
+            field.returnPressed.connect(self.run_algorithm)
+            pick = QPushButton("Seç")
+            pick.setCheckable(True)
+            pick.setToolTip(f"{name} noktasını haritadan seç")
+            pick.setAccessibleName(f"{name} noktasını haritadan seç")
+            pick.clicked.connect(lambda on, k=key: self._set_mode(k if on else None))
+            grid.addWidget(label(key, "heading"), row, 0)
+            grid.addWidget(field, row, 1)
+            grid.addWidget(pick, row, 2)
+            self.inputs[key], self.pick_buttons[key] = field, pick
 
-    def _parse_point(self, text: str) -> Optional[GeoPoint]:
-        try:
-            lat_str, lon_str = [part.strip() for part in text.split(",", maxsplit=1)]
-            return GeoPoint(lat=float(lat_str), lon=float(lon_str))
-        except Exception:
-            return None
+        header = QHBoxLayout()
+        header.addWidget(label("Rota", "heading"), 1)
+        swap = QPushButton("Yer değiştir")
+        swap.setToolTip("Başlangıç ve bitişi değiştir")
+        swap.clicked.connect(self._swap_points)
+        header.addWidget(swap)
+        box.addLayout(header)
+        box.addLayout(grid)
 
-    def _enable_start_pick(self) -> None:
-        self._pick_mode = "start"
-        self.map_view.set_click_enabled(True)
-        self.map_view.set_mode(self.map_view.MODE_NAVIGATION)
-        self.damage_button.setChecked(False)
-        self._log("Haritada başlangıç noktası seçin.")
+        row, self.algorithm_group = segmented(list(ALGORITHMS))
+        self.algorithm_group.idClicked.connect(lambda _id: self._refresh_route())
+        box.addLayout(row)
 
-    def _enable_end_pick(self) -> None:
-        self._pick_mode = "end"
-        self.map_view.set_click_enabled(True)
-        self.map_view.set_mode(self.map_view.MODE_NAVIGATION)
-        self.damage_button.setChecked(False)
-        self._log("Haritada bitiş noktası seçin.")
+        self.compute_button = QPushButton("Rota hesapla")
+        self.compute_button.setProperty("role", "primary")
+        self.compute_button.clicked.connect(self.run_algorithm)
+        box.addWidget(self.compute_button)
 
-    def _ensure_graph_loaded(self) -> None:
-        if self.graph is not None and self.transformer is not None:
-            return
+    def _build_damage_section(self, box: QVBoxLayout) -> None:
+        box.addWidget(label("Hasar", "heading"))
+        self.damage_button = QPushButton("Haritada hasar işaretle")
+        self.damage_button.setCheckable(True)
+        self.damage_button.setProperty("role", "damage")
+        self.damage_button.clicked.connect(lambda on: self._set_mode("damage" if on else None))
+        box.addWidget(self.damage_button)
 
-        self._log(f"Grafik indiriliyor: {DEFAULT_LOCATION}")
-        try:
-            graph = load_graph(DEFAULT_LOCATION)
-            self.graph = graph
-            try:
-                bld = load_buildings(DEFAULT_LOCATION)
-                if getattr(bld, "crs", None) and bld.crs and not bld.crs.is_geographic:
-                    bld = bld.to_crs("EPSG:4326")
-                self.buildings = bld
-                self._log(f"Bina verisi yüklendi: {len(bld)} kayıt; CRS={bld.crs}")
-            except Exception as exc:
-                self._log(f"Bina verisi yüklenemedi: {exc}")
-            self.transformer = CoordinateTransformer(
-                graph,
-                screen_width=int(WINDOW_SIZE[0] * 0.7),
-                screen_height=WINDOW_SIZE[1],
-            )
-            self.map_view.render_map(self.graph, self.buildings, self.transformer)
-            self._log("Harita yüklendi ve etkileşim hazır.")
-        except Exception as exc:
-            self._log(f"Harita yüklenemedi: {exc}")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.random_button = QPushButton("Rastgele deprem")
+        self.random_button.clicked.connect(self._simulate_random_disaster)
+        self.clear_button = QPushButton("Hasarı temizle")
+        self.clear_button.setEnabled(False)
+        self.clear_button.clicked.connect(self._clear_damage)
+        row.addWidget(self.random_button, 1)
+        row.addWidget(self.clear_button, 1)
+        box.addLayout(row)
 
-    def run_algorithm(self) -> None:
-        start = self._parse_point(self.start_input.text())
-        end = self._parse_point(self.end_input.text())
+    def _build_result_section(self, box: QVBoxLayout) -> None:
+        self.result_figure = label("", "figure")
+        self.result_detail = label("", "muted", wrap=True)
+        self.result_warning = label("", "warning", wrap=True)
+        for widget in (self.result_figure, self.result_detail, self.result_warning):
+            box.addWidget(widget)
+        self._show_result(None)
 
-        if not start or not end:
-            self._log("Lütfen 'lat, lon' formatında başlangıç ve bitiş girin.")
-            return
+    def _build_pages(self) -> QWidget:
+        self.pages = QStackedWidget()
 
-        try:
-            if not self._resolve_route_inputs(start, end):
-                return
+        map_page = QWidget()
+        stack = QGridLayout(map_page)
+        stack.setContentsMargins(0, 0, 0, 0)
+        self.map_view = InteractiveMap()
+        self.map_view.clicked.connect(self._on_map_clicked)
+        stack.addWidget(self.map_view, 0, 0)
 
-            # Clear stale damage/weights unless a disaster scenario is active.
-            if not self.damage_active:
-                reset_graph_state(self.graph)
+        # Overlays share the grid cell with the map and sit on top of it.
+        self.banner = label("", "banner")
+        self.banner.setObjectName("overlay")
+        self.banner.setMargin(10)
+        self.banner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.banner.hide()
+        top = Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter
+        stack.addWidget(self._with_margin(self.banner), 0, 0, top)
 
-            if self.current_algorithm == "astar":
-                path, visited, total_dist, success = astar_search(
-                    self.graph, self.start_node, self.end_node
-                )
-                color = "#27ae60"
-                algo_name = "A*"
-            else:
-                path, visited, total_dist, success = dijkstra_search(
-                    self.graph, self.start_node, self.end_node
-                )
-                color = "#e74c3c"
-                algo_name = "Dijkstra"
+        self.status_box = QFrame()
+        self.status_box.setObjectName("overlay")
+        status = QVBoxLayout(self.status_box)
+        status.setContentsMargins(24, 20, 24, 20)
+        self.status_text = label("", wrap=True)
+        self.status_text.setMinimumWidth(320)
+        self.retry_button = QPushButton("Yeniden dene")
+        self.retry_button.clicked.connect(self._load_map)
+        status.addWidget(self.status_text)
+        status.addWidget(self.retry_button)
+        stack.addWidget(self.status_box, 0, 0, Qt.AlignmentFlag.AlignCenter)
 
-            if not path:
-                QMessageBox.warning(self, "Uyarı", "Bu iki nokta arasında karayolu bağlantısı yok!")
-                self._log(f"{algo_name}: Yol bulunamadı.")
-                return
+        bottom_left = Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft
+        stack.addWidget(self._with_margin(self._build_legend()), 0, 0, bottom_left)
+        bottom_right = Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight
+        stack.addWidget(self._with_margin(self._build_zoom()), 0, 0, bottom_right)
 
-            walk_start = self._walk_distance(
-                self.start_click_coord, self.start_road_point, self.start_node
-            )
-            walk_end = self._walk_distance(
-                self.end_click_coord, self.end_road_point, self.end_node
-            )
-            real_total_dist = total_dist + walk_start + walk_end
+        self.analysis_view = AnalysisView()
+        self.analysis_view.back_requested.connect(lambda: self._show_page(0))
+        self.analysis_view.rerun_requested.connect(self._run_analysis)
 
-            end_road_pos = None
-            if success:
-                end_road_pos = self.end_road_point
-            else:
-                QMessageBox.warning(
-                    self,
-                    "Uyarı",
-                    "Target is isolated! Route calculated to the nearest safe point.",
-                )
+        self.pages.addWidget(map_page)
+        self.pages.addWidget(self.analysis_view)
+        return self.pages
 
-            self.map_view.draw_path(
-                self.graph,
-                path,
-                color,
-                self.transformer,
-                start_click_point=self.start_click_coord,
-                start_road_point=self.start_road_point,
-                start_node=self.start_node,
-                end_click_point=self.end_click_coord,
-                end_road_point=self.end_road_point,
-                end_node=self.end_node,
-                end_road_pos=end_road_pos,
-                success=success,
-            )
-            self._log(
-                f"{algo_name}: düğüm={len(path)} ziyaret={visited} mesafe={real_total_dist:.1f} m"
-            )
-        except Exception as exc:  # pragma: no cover - user environment dependent
-            self._log(f"Rota hesaplanamadı: {exc}")
+    @staticmethod
+    def _with_margin(widget: QWidget) -> QWidget:
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(14, 14, 14, 14)
+        box.addWidget(widget)
+        return holder
 
-    def _on_map_click(self, x: float, y: float) -> None:
-        if not self.transformer:
-            self._log("Harita henüz yüklenmedi.")
-            return
-
-        lat, lon = self.transformer.screen_to_geo(x, y)
-        self._log(f"Harita tıklama: lat={lat:.6f}, lon={lon:.6f}")
-
-    def handle_map_click(self, x: float, y: float) -> None:
-        if not self.transformer or not self.graph:
-            self._log("Harita henüz yüklenmedi.")
-            return
-
-        if not self._pick_mode:
-            return
-
-        lat, lon = self.transformer.screen_to_geo(x, y)
-        try:
-            proj_lat, proj_lon, node_id = get_nearest_edge_point(self.graph, lat, lon)
-        except ValueError:
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return
-        except Exception as exc:
-            self._log(f"En yakın yol bulunamadı: {exc}")
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return
-        if node_id is None:
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return
-
-        if self._pick_mode == "start":
-            self.start_input.setText(f"{lat:.6f}, {lon:.6f}")
-            self.start_node = node_id
-            self.start_click_coord = (lat, lon)
-            self.start_road_point = (proj_lat, proj_lon)
-        else:
-            self.end_input.setText(f"{lat:.6f}, {lon:.6f}")
-            self.end_node = node_id
-            self.end_click_coord = (lat, lon)
-            self.end_road_point = (proj_lat, proj_lon)
-
-        self._log(f"Seçildi ({self._pick_mode}): düğüm={node_id} lat={lat:.6f} lon={lon:.6f}")
-        self._pick_mode = None
-        self.map_view.set_click_enabled(False)
-        self.map_view.set_mode(self.map_view.MODE_NAVIGATION)
-        self.map_view.update_markers(
-            self.transformer,
-            start_pos=self.start_click_coord,
-            end_pos=self.end_click_coord,
+    def _build_legend(self) -> QWidget:
+        self.legend = QFrame()
+        self.legend.setObjectName("overlay")
+        grid = QGridLayout(self.legend)
+        grid.setContentsMargins(12, 10, 12, 10)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(4)
+        entries = (
+            (theme.ROUTE, "solid", "Rota"),
+            (theme.BASELINE, "dashed", "Hasar öncesi rota"),
+            (theme.WALK, "dotted", "Yola yürüme"),
+            (theme.DAMAGE, "solid", "Kapalı yol"),
         )
+        for row, (color, style, text) in enumerate(entries):
+            key = QLabel()
+            key.setFixedSize(24, 3)
+            key.setStyleSheet(f"border: none; border-top: 3px {style} {color};")
+            grid.addWidget(key, row, 0, Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(label(text, "muted"), row, 1)
+        self.legend.hide()
+        return self.legend
 
-    def _open_analysis(self, run: bool = False) -> None:
-        self.stacked.setCurrentIndex(1)
-        if run and self.graph is not None and self.start_node is not None and self.end_node is not None:
-            self.analysis_view.start_comparison_test(self.graph, self.start_node, self.end_node)
-        elif run:
-            self._log("Analiz için başlangıç ve bitiş seçin ya da rota hesaplayın.")
+    def _build_zoom(self) -> QWidget:
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        for text, tip, action in (
+            ("+", "Yakınlaştır", lambda: self.map_view.zoom_centered(1.4)),
+            ("−", "Uzaklaştır", lambda: self.map_view.zoom_centered(1 / 1.4)),
+            ("Sığdır", "Haritanın tamamını göster", self.map_view.fit_map),
+        ):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
+            button.clicked.connect(lambda _checked, run=action: run())
+            box.addWidget(button, 0, Qt.AlignmentFlag.AlignRight)
+        credit = label("© OpenStreetMap katkıcıları")
+        credit.setObjectName("attribution")
+        box.addWidget(credit)
+        return holder
 
-    def _toggle_damage_mode(self, checked: bool) -> None:
-        if checked:
-            self.map_view.set_mode(self.map_view.MODE_DISASTER)
-            self.map_view.set_click_enabled(False)
-        else:
-            self.map_view.set_mode(self.map_view.MODE_NAVIGATION)
-            self.map_view.set_click_enabled(True)
+    # --- Map loading ------------------------------------------------------
 
-    def handle_damage_request(self, x: float, y: float) -> None:
-        if not self.transformer or not self.graph:
-            self._log("Harita henüz yüklenmedi.")
-            return
+    def _load_map(self) -> None:
+        self.status_text.setText("Harita yükleniyor. İlk açılışta veriler internetten indirilir.")
+        self.retry_button.hide()
+        self.status_box.show()
+        self._log(f"Harita yükleniyor: {DEFAULT_LOCATION}")
+        self.loader.start(DEFAULT_LOCATION)
 
-        lat, lon = self.transformer.screen_to_geo(x, y)
-        try:
-            radius = 50.0
-            blocked_edges = apply_damage_area(self.graph, lat, lon, radius)
-            self.map_view.draw_damage_circle(self.transformer, lat, lon, radius)
-            if blocked_edges:
-                self.damage_active = True
-            self._log(f"Hasar uygulandı: {len(blocked_edges)} kenar kapatıldı.")
-        except Exception as exc:
-            self._log(f"Hasar uygulanamadı: {exc}")
-            QMessageBox.warning(self, "Uyarı", "Hasar işlemi başarısız oldu.")
+    def _on_map_loaded(self, network: RoadNetwork, buildings, warning: str) -> None:
+        self.network = network
+        self.map_view.render_map(network, buildings)
+        self.status_box.hide()
+        self.legend.show()
+        self.controls.setEnabled(True)
+        if warning:
+            self._log(warning)
+        self._log(f"Harita hazır: {theme.format_number(len(network.graph))} düğüm")
+        self._set_mode(START)
 
-    def _reset_damages(self) -> None:
-        if self.graph is None:
-            return
-        self.map_view.clear_damages()
-        reset_graph_weights(self.graph)
-        self.damage_active = False
-        try:
-            self.run_algorithm()
-        except Exception:
-            pass
-
-    def _resolve_route_inputs(self, start: GeoPoint, end: GeoPoint, update_markers: bool = True) -> bool:
-        self._ensure_graph_loaded()
-        if not self.graph or not self.transformer:
-            return False
-
-        self.start_click_coord = (start.lat, start.lon)
-        self.end_click_coord = (end.lat, end.lon)
-
-        try:
-            s_proj_lat, s_proj_lon, start_node = get_nearest_edge_point(
-                self.graph, start.lat, start.lon
-            )
-            e_proj_lat, e_proj_lon, end_node = get_nearest_edge_point(
-                self.graph, end.lat, end.lon
-            )
-        except ValueError:
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return False
-        except Exception as exc:
-            self._log(f"En yakın yol bulunamadı: {exc}")
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return False
-
-        if start_node is None or end_node is None:
-            QMessageBox.warning(self, "Uyarı", "Lütfen bir yola yakın tıklayın!")
-            return False
-
-        self.start_node = start_node
-        self.end_node = end_node
-        self.start_road_point = (s_proj_lat, s_proj_lon)
-        self.end_road_point = (e_proj_lat, e_proj_lon)
-
-        if update_markers:
-            self.map_view.update_markers(
-                self.transformer,
-                start_pos=self.start_click_coord,
-                end_pos=self.end_click_coord,
-            )
-        return True
-
-    def _simulate_random_disaster(self) -> None:
-        start = self._parse_point(self.start_input.text())
-        end = self._parse_point(self.end_input.text())
-
-        if not start or not end:
-            self._log("Rastgele senaryo için başlangıç/bitiş girin.")
-            return
-
-        if not self._resolve_route_inputs(start, end):
-            return
-
-        if not self.graph or not self.transformer:
-            return
-
-        # Clean previous visuals and reset graph damage flags.
-        self.map_view.clear_damages()
-        self.map_view.clear_route()
-        reset_graph_damage(self.graph)
-        self.damage_active = True  # Simulation will keep damage state active
-
-        # Apply scattered micro damages first so ghost path can show red overlaps.
-        damages = simulate_scattered_damage(self.graph, count=10)
-        total_blocked = 0
-        for lat, lon, radius, _ in damages:
-            blocked_edges = apply_damage_area(self.graph, lat, lon, radius)
-            total_blocked += len(blocked_edges)
-            try:
-                self.map_view.draw_damage_circle(self.transformer, lat, lon, radius)
-            except Exception:
-                pass
-
-        # Baseline (ghost) path ignoring damage but colored where blocked.
-        if self.current_algorithm == "astar":
-            ghost_path, _, _, _ = astar_search(
-                self.graph, self.start_node, self.end_node, ignore_damage=True
-            )
-        else:
-            ghost_path, _, _, _ = dijkstra_search(
-                self.graph, self.start_node, self.end_node, ignore_damage=True
-            )
-        if ghost_path:
-            self.map_view.draw_ghost_path(self.graph, ghost_path, self.transformer)
-        else:
-            QMessageBox.warning(self, "Uyarı", "Hasar öncesi yol bulunamadı.")
-            return
-
-        # Now compute damaged path (actual route).
-        if self.current_algorithm == "astar":
-            path, visited, total_dist, success = astar_search(
-                self.graph, self.start_node, self.end_node
-            )
-            color = "#27ae60"
-            algo_name = "A*"
-        else:
-            path, visited, total_dist, success = dijkstra_search(
-                self.graph, self.start_node, self.end_node
-            )
-            color = "#e74c3c"
-            algo_name = "Dijkstra"
-
-        if not path:
-            QMessageBox.warning(self, "Uyarı", "Hasar sonrası ulaşılabilir yol bulunamadı!")
-            self._log(f"{algo_name}: Hasar sonrası rota yok; kapalı kenar={total_blocked}.")
-            return
-
-        walk_start = self._walk_distance(
-            self.start_click_coord, self.start_road_point, self.start_node
+    def _on_map_failed(self, reason: str) -> None:
+        self.status_text.setText(
+            "Harita yüklenemedi. İnternet bağlantını kontrol edip yeniden dene."
         )
-        walk_end = self._walk_distance(self.end_click_coord, self.end_road_point, self.end_node)
-        real_total_dist = total_dist + walk_start + walk_end
+        self.retry_button.show()
+        self._log(f"Harita yüklenemedi: {reason}")
 
-        end_road_pos = None
-        if success:
-            end_road_pos = self.end_road_point
-        else:
-            QMessageBox.warning(
-                self,
-                "Uyarı",
-                "Target is isolated! Route calculated to the nearest safe point.",
-            )
+    # --- Modes and messages -------------------------------------------------
 
-        self.map_view.draw_path(
-            self.graph,
-            path,
-            color,
-            self.transformer,
-            start_click_point=self.start_click_coord,
-            start_road_point=self.start_road_point,
-            start_node=self.start_node,
-            end_click_point=self.end_click_coord,
-            end_road_point=self.end_road_point,
-            end_node=self.end_node,
-            end_road_pos=end_road_pos,
-            success=success,
-            clear_existing=False,
-        )
-        self._log(
-            f"{algo_name}: Hasar sonrası düğüm={len(path)} ziyaret={visited} mesafe={real_total_dist:.1f} m; kapalı kenar={total_blocked}"
-        )
+    def _set_mode(self, mode: Optional[str]) -> None:
+        if self.network is None:
+            return
+        self._mode = mode
+        for key, button in self.pick_buttons.items():
+            button.setChecked(mode == key)
+        self.damage_button.setChecked(mode == "damage")
+        self.map_view.set_picking(mode is not None)
+        if mode is not None:
+            self._show_page(0)
+        self._show_mode_hint()
+
+    def _show_mode_hint(self) -> None:
+        hints = {
+            START: "Başlangıç noktası için haritaya tıkla",
+            END: "Bitiş noktası için haritaya tıkla",
+            "damage": "Hasarlı bölgelere tıkla. Bitirmek için Esc",
+        }
+        self._banner_timer.stop()
+        self.banner.setText(hints.get(self._mode, ""))
+        self.banner.setVisible(self._mode is not None)
+
+    def _notify(self, message: str) -> None:
+        """Show a message over the map for a few seconds and keep it in the log."""
+
+        self._log(message)
+        self.banner.setText(message)
+        self.banner.show()
+        self._banner_timer.start(5000)
 
     def _log(self, message: str) -> None:
-        self.log_view.append(message)
+        self.log_view.appendPlainText(f"{datetime.now():%H:%M:%S}  {message}")
 
-    def _walk_distance(self, click_coord, road_point, node_id) -> float:
-        if click_coord is None or road_point is None or node_id is None:
-            return 0.0
-        try:
-            nlat = self.graph.nodes[node_id].get("y")
-            nlon = self.graph.nodes[node_id].get("x")
-            seg1 = self._haversine(click_coord[0], click_coord[1], road_point[0], road_point[1])
-            seg2 = self._haversine(road_point[0], road_point[1], nlat, nlon)
-            return seg1 + seg2
-        except Exception:
-            return 0.0
+    # --- Points -----------------------------------------------------------
 
-    def _haversine(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-        from math import radians, sin, cos, asin, sqrt
+    def _on_map_clicked(self, lat: float, lon: float) -> None:
+        if self._mode == "damage":
+            self._add_damage(lat, lon)
+        elif self._mode in (START, END):
+            key = self._mode
+            if not self._set_point(key, lat, lon):
+                return
+            # After the start, go straight on to the end if it is still missing.
+            self._set_mode(END if key == START and END not in self.points else None)
+            self._refresh_route()
 
-        R = 6371000.0
-        dlat = radians(lat2 - lat1)
-        dlon = radians(lon2 - lon1)
-        a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
-        c = 2 * asin(sqrt(a))
-        return R * c
+    def _set_point(self, key: str, lat: float, lon: float) -> bool:
+        if self.network.snap(lat, lon, ignore_damage=True) is None:
+            self._notify(
+                f"{POINT_NAMES[key]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında yol yok"
+            )
+            return False
+        self.points[key] = (lat, lon)
+        self.inputs[key].setText(f"{lat:.6f}, {lon:.6f}")
+        self.map_view.set_pin(key, (lat, lon))
+        return True
 
-    # Rendering moved to map_canvas render_map
+    def _read_inputs(self) -> bool:
+        for key, field in self.inputs.items():
+            try:
+                lat, lon = (float(part) for part in field.text().split(","))
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180):  # also rejects nan
+                    raise ValueError("out of range")
+            except ValueError:
+                self._notify(f"{POINT_NAMES[key]} noktasını haritadan seç ya da 40.98, 29.02 gibi yaz")
+                return False
+            if not self._set_point(key, lat, lon):
+                return False
+        return True
+
+    def _swap_points(self) -> None:
+        self.points = {
+            new: self.points[old] for new, old in ((START, END), (END, START)) if old in self.points
+        }
+        for key, field in self.inputs.items():
+            point = self.points.get(key)
+            field.setText(f"{point[0]:.6f}, {point[1]:.6f}" if point else "")
+            self.map_view.set_pin(key, point)
+        self._refresh_route()
+
+    # --- Routing ----------------------------------------------------------
+
+    @property
+    def algorithm(self) -> str:
+        return self.algorithm_group.checkedButton().text()
+
+    def run_algorithm(self) -> None:
+        if not self._read_inputs():
+            return
+        self._set_mode(None)
+        self._calculate()
+
+    def _refresh_route(self) -> None:
+        """Keep a route that is already on screen in step with every change."""
+
+        if self.route is not None:
+            self._calculate()
+        elif self.pages.currentIndex() == 1:
+            self._run_analysis()
+
+    def _snap_points(self) -> Optional[Tuple[Snap, Snap]]:
+        snaps = []
+        for key in (START, END):
+            snap = self.network.snap(*self.points[key])
+            if snap is None and key == END:
+                # Still lead the team as close to the target as the open roads allow.
+                snap = self.network.snap(*self.points[key], ignore_damage=True)
+            if snap is None:
+                self._notify(
+                    f"{POINT_NAMES[key]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında "
+                    "açık yol kalmadı"
+                )
+                return None
+            snaps.append(snap)
+        return snaps[0], snaps[1]
+
+    def _calculate(self) -> None:
+        snaps = self._snap_points()
+        if snaps is None:
+            # Keep self.route so the route comes back once the damage is cleared.
+            self.map_view.clear_route()
+            self._show_result(None)
+        else:
+            start, end = snaps
+            self.route = plan_route(self.network, start, end, self.algorithm)
+
+            baseline = None
+            if self.network.has_damage:
+                before = [self.network.snap(*self.points[k], ignore_damage=True) for k in (START, END)]
+                baseline = plan_route(self.network, *before, self.algorithm, ignore_damage=True)
+
+            self.map_view.show_route(self.route, start, end, baseline)
+            self._show_result(self.route, baseline)
+            state = "" if self.route.reached else ", hedefe ulaşılamadı"
+            self._log(
+                f"{self.route.algorithm}: {theme.format_distance(self.route.total_m)}, "
+                f"{theme.format_number(self.route.visited)} düğüm ziyaret edildi{state}"
+            )
+        if self.pages.currentIndex() == 1:
+            self._run_analysis()
+
+    def _show_result(self, route: Optional[Route], baseline: Optional[Route] = None) -> None:
+        self.result_figure.setVisible(route is not None)
+        self.result_warning.setVisible(route is not None and not route.reached)
+        if route is None:
+            self._set_wrapped(self.result_detail, "Rota hesaplandığında uzunluğu burada görünür.")
+            return
+
+        distance = theme.format_distance
+        self.result_figure.setText(distance(route.total_m))
+        lines = [
+            f"Yolda {distance(route.road_m)}, yola yürüme {distance(route.walk_m)}",
+            f"{route.algorithm} {theme.format_number(route.visited)} düğüm ziyaret etti",
+        ]
+        if baseline is not None and baseline.reached and route.reached:
+            extra = route.total_m - baseline.total_m
+            if abs(extra) < 1:
+                lines.append("Hasar öncesiyle aynı uzunlukta")
+            else:
+                word = "uzun" if extra > 0 else "kısa"
+                lines.append(f"Hasar öncesinden {distance(abs(extra))} daha {word}")
+        self._set_wrapped(self.result_detail, "\n".join(lines))
+        self._set_wrapped(
+            self.result_warning,
+            "Hedefe açık yol yok. Rota ulaşılabilen en yakın noktada bitiyor; "
+            f"hedefe kuş uçuşu {distance(route.gap_m)} kalıyor.",
+        )
+
+    @staticmethod
+    def _set_wrapped(widget: QLabel, text: str) -> None:
+        """Set text and reserve its full height.
+
+        A scroll area ignores the height that wrapped text needs and would squeeze the
+        other controls to make room for it.
+        """
+
+        widget.ensurePolished()
+        widget.setText(text)
+        widget.setFixedHeight(widget.heightForWidth(PANEL_TEXT_WIDTH))
+
+    # --- Damage -----------------------------------------------------------
+
+    def _add_damage(self, lat: float, lon: float) -> None:
+        blocked = self.network.damage_area(lat, lon, DAMAGE_RADIUS_M)
+        self.map_view.add_damage(lat, lon, DAMAGE_RADIUS_M)
+        self._log(f"Hasar eklendi: {blocked} yol parçası daha kapandı")
+        self._after_damage_change()
+
+    def _simulate_random_disaster(self) -> None:
+        self.network.clear_damage()
+        self.map_view.clear_damage()
+        pockets, blocked = self.network.scatter_damage(count=10)
+        for pocket in pockets:
+            self.map_view.add_damage(*pocket)
+        self._notify(f"Deprem simülasyonu: {len(pockets)} hasar noktası, {blocked} yol parçası kapandı")
+        self._after_damage_change()
+
+    def _clear_damage(self) -> None:
+        self.network.clear_damage()
+        self.map_view.clear_damage()
+        self._log("Hasar temizlendi")
+        self._after_damage_change(has_damage=False)
+
+    def _after_damage_change(self, has_damage: bool = True) -> None:
+        self.clear_button.setEnabled(has_damage)
+        self.map_view.refresh_blocked_roads()
+        self._refresh_route()
+
+    # --- Analysis ---------------------------------------------------------
+
+    def _show_page(self, index: int) -> None:
+        self.page_group.button(index).setChecked(True)
+        self.pages.setCurrentIndex(index)
+        if index == 1:
+            self._set_mode(None)
+            self._run_analysis()
+
+    def _run_analysis(self) -> None:
+        if self.network is None or len(self.points) < 2:
+            self.analysis_view.show_empty("Önce haritadan başlangıç ve bitiş noktası seç.")
+            return
+        snaps = self._snap_points()
+        if snaps is None:
+            self.analysis_view.show_empty("Başlangıç noktasının yakınında açık yol kalmadı.")
+            return
+        self.analysis_view.show_results(benchmark(self.network, snaps[0].node, snaps[1].node))

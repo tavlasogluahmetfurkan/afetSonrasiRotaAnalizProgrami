@@ -2,8 +2,6 @@
 
 PyQt6==6.6.1
 PyQt6-Qt6==6.6.1
-PyQt6-WebEngine==6.6.0
-PyQt6-WebEngine-Qt6==6.6.1
 
 osmnx==1.9.2
 geopandas==0.14.3
@@ -15,4 +13,3 @@ rustworkx==0.14.1
 pandas==2.2.0
 numpy==1.26.4
 
-plotly==6.5.0
