@@ -8,4 +8,7 @@ env/
 
 .idea/
 
+# Large map downloads used only by the experiments
+benchmarks/cache/
+
 .vscode/

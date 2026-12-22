@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -27,19 +27,22 @@ from PyQt6.QtWidgets import (
 from config import (
     DAMAGE_RADIUS_M,
     DEFAULT_LOCATION,
+    MAX_SITES,
     RANDOM_DAMAGE_COUNT,
     WINDOW_SIZE,
     WINDOW_TITLE,
 )
-from core.algorithms import ALGORITHMS, ANY_DAMAGE, HEAVY, LIGHT
+from core.algorithms import ALGORITHMS, ANY_DAMAGE, HEAVY, INF, LIGHT
 from core.data_manager import MAX_SNAP_DISTANCE_M, RoadNetwork, Snap
 from core.routing import Route, benchmark, plan_route
+from core.tour import ORDERINGS, Tour, benchmark_tour, plan_tour
 from ui import theme
 from ui.analysis_window import AnalysisView, label
 from ui.loader import MapLoader
 from ui.map_canvas import InteractiveMap
 
 START, END = "A", "B"
+SITE = "site"  # picking mode for rescue sites
 PANEL_WIDTH = 340
 PANEL_TEXT_WIDTH = PANEL_WIDTH - 2 * 18 - 12  # minus margins and scroll bar
 POINT_NAMES = {START: "Başlangıç", END: "Bitiş"}
@@ -81,7 +84,9 @@ class OperationWindow(QMainWindow):
         self.network: Optional[RoadNetwork] = None
         self.points: Dict[str, Tuple[float, float]] = {}
         self.route: Optional[Route] = None
-        self._mode: Union[str, int, None] = None  # START, END, HEAVY, LIGHT or None
+        self.sites: List[Tuple[float, float]] = []
+        self.tour: Optional[Tour] = None
+        self._mode: Union[str, int, None] = None  # START, END, SITE, HEAVY, LIGHT or None
 
         content = QWidget()
         content.setObjectName("content")
@@ -152,6 +157,7 @@ class OperationWindow(QMainWindow):
     def _build_route_section(self, box: QVBoxLayout) -> None:
         self.inputs: Dict[str, QLineEdit] = {}
         self.pick_buttons: Dict[str, QPushButton] = {}
+        self.end_row: List[QWidget] = []
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
@@ -167,19 +173,27 @@ class OperationWindow(QMainWindow):
             pick.setToolTip(f"{name} noktasını haritadan seç")
             pick.setAccessibleName(f"{name} noktasını haritadan seç")
             pick.clicked.connect(lambda on, k=key: self._set_mode(k if on else None))
-            grid.addWidget(label(key, "heading"), row, 0)
+            name_label = label(key, "heading")
+            grid.addWidget(name_label, row, 0)
             grid.addWidget(field, row, 1)
             grid.addWidget(pick, row, 2)
             self.inputs[key], self.pick_buttons[key] = field, pick
+            if key == END:
+                self.end_row = [name_label, field, pick]
+
+        kinds, self.kind_group = segmented(["Tek hedef", "Çok hedef"])
+        self.kind_group.idClicked.connect(self._set_kind)
+        box.addLayout(kinds)
 
         header = QHBoxLayout()
         header.addWidget(label("Rota", "heading"), 1)
-        swap = QPushButton("Yer değiştir")
-        swap.setToolTip("Başlangıç ve bitişi değiştir")
-        swap.clicked.connect(self._swap_points)
-        header.addWidget(swap)
+        self.swap_button = QPushButton("Yer değiştir")
+        self.swap_button.setToolTip("Başlangıç ve bitişi değiştir")
+        self.swap_button.clicked.connect(self._swap_points)
+        header.addWidget(self.swap_button)
         box.addLayout(header)
         box.addLayout(grid)
+        box.addWidget(self._build_sites())
 
         row, self.algorithm_group = segmented(list(ALGORITHMS))
         self.algorithm_group.idClicked.connect(lambda _id: self._refresh_route())
@@ -189,6 +203,38 @@ class OperationWindow(QMainWindow):
         self.compute_button.setProperty("role", "primary")
         self.compute_button.clicked.connect(self.run_algorithm)
         box.addWidget(self.compute_button)
+
+    def _build_sites(self) -> QWidget:
+        """Rescue sites of a multi-site trip and how to order them."""
+
+        self.sites_box = QWidget()
+        box = QVBoxLayout(self.sites_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        self.sites_label = label("", "muted")
+        box.addWidget(self.sites_label)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.site_button = QPushButton("Nokta ekle")
+        self.site_button.setCheckable(True)
+        self.site_button.setToolTip("Haritaya tıklayarak enkaz noktası ekle")
+        self.site_button.clicked.connect(lambda on: self._set_mode(SITE if on else None))
+        self.clear_sites_button = QPushButton("Noktaları sil")
+        self.clear_sites_button.clicked.connect(self._clear_sites)
+        row.addWidget(self.site_button, 1)
+        row.addWidget(self.clear_sites_button, 1)
+        box.addLayout(row)
+
+        box.addWidget(label("Ziyaret sırası", "muted"))
+        orderings, self.ordering_group = segmented(list(ORDERINGS))
+        self.ordering_group.button(1).setChecked(True)
+        self.ordering_group.idClicked.connect(lambda _id: self._refresh_route())
+        box.addLayout(orderings)
+        box.addWidget(label("Yollar aşağıdaki algoritmayla bulunur", "muted"))
+        self.sites_box.hide()
+        self._update_sites_label()
+        return self.sites_box
 
     def _build_damage_section(self, box: QVBoxLayout) -> None:
         box.addWidget(label("Hasar", "heading"))
@@ -357,6 +403,7 @@ class OperationWindow(QMainWindow):
         self._mode = mode
         for key, button in self.pick_buttons.items():
             button.setChecked(mode == key)
+        self.site_button.setChecked(mode == SITE)
         for level, button in self.damage_buttons.items():
             button.setChecked(mode == level)
         self.map_view.set_picking(mode is not None)
@@ -368,6 +415,7 @@ class OperationWindow(QMainWindow):
         hints = {
             START: "Başlangıç noktası için haritaya tıkla",
             END: "Bitiş noktası için haritaya tıkla",
+            SITE: f"Enkaz noktaları için haritaya tıkla (en çok {MAX_SITES}). Bitirmek için Esc",
             HEAVY: "Herkese kapanan yerlere tıkla. Bitirmek için Esc",
             LIGHT: "Yalnız yayanın geçebileceği yerlere tıkla. Bitirmek için Esc",
         }
@@ -391,12 +439,17 @@ class OperationWindow(QMainWindow):
     def _on_map_clicked(self, lat: float, lon: float) -> None:
         if self._mode in DAMAGE_NAMES:
             self._add_damage(lat, lon, self._mode)
+        elif self._mode == SITE:
+            self._add_site(lat, lon)
         elif self._mode in (START, END):
             key = self._mode
             if not self._set_point(key, lat, lon):
                 return
-            # After the start, go straight on to the end if it is still missing.
-            self._set_mode(END if key == START and END not in self.points else None)
+            # After the start, go straight on to what is still missing.
+            if key == START and self.multi:
+                self._set_mode(SITE if not self.sites else None)
+            else:
+                self._set_mode(END if key == START and END not in self.points else None)
             self._refresh_route()
 
     def _set_point(self, key: str, lat: float, lon: float) -> bool:
@@ -410,8 +463,9 @@ class OperationWindow(QMainWindow):
         self.map_view.set_pin(key, (lat, lon))
         return True
 
-    def _read_inputs(self) -> bool:
-        for key, field in self.inputs.items():
+    def _read_inputs(self, keys: Sequence[str]) -> bool:
+        for key in keys:
+            field = self.inputs[key]
             try:
                 lat, lon = (float(part) for part in field.text().split(","))
                 if not (-90 <= lat <= 90 and -180 <= lon <= 180):  # also rejects nan
@@ -439,8 +493,22 @@ class OperationWindow(QMainWindow):
     def algorithm(self) -> str:
         return self.algorithm_group.checkedButton().text()
 
+    @property
+    def multi(self) -> bool:
+        """True when planning a trip to several rescue sites."""
+
+        return self.kind_group.checkedId() == 1
+
+    @property
+    def ordering(self) -> str:
+        return self.ordering_group.checkedButton().text()
+
     def run_algorithm(self) -> None:
-        if not self._read_inputs():
+        if not self._read_inputs([START] if self.multi else [START, END]):
+            return
+        if self.multi and not self.sites:
+            self._notify("Önce haritaya en az bir enkaz noktası ekle")
+            self._set_mode(SITE)
             return
         self._set_mode(None)
         self._calculate()
@@ -448,10 +516,56 @@ class OperationWindow(QMainWindow):
     def _refresh_route(self) -> None:
         """Keep a route that is already on screen in step with every change."""
 
-        if self.route is not None:
+        if (self.tour if self.multi else self.route) is not None:
             self._calculate()
         elif self.pages.currentIndex() == 1:
             self._run_analysis()
+
+    def _set_kind(self, index: int) -> None:
+        """Switch between one target and several rescue sites."""
+
+        self._set_mode(None)
+        self.route, self.tour = None, None
+        self.map_view.clear_route()
+        self._show_result(None)
+        multi = index == 1
+        for widget in self.end_row:
+            widget.setVisible(not multi)
+        self.swap_button.setVisible(not multi)
+        self.sites_box.setVisible(multi)
+        self.map_view.set_pin(END, None if multi else self.points.get(END))
+        for number, site in enumerate(self.sites, 1):
+            self.map_view.set_pin(str(number), site if multi else None)
+        self.compute_button.setText("Sırayı hesapla" if multi else "Rota hesapla")
+        if self.pages.currentIndex() == 1:
+            self._run_analysis()
+
+    def _add_site(self, lat: float, lon: float) -> None:
+        if len(self.sites) >= MAX_SITES:
+            self._notify(f"En çok {MAX_SITES} enkaz noktası eklenebilir")
+            return
+        if self.network.snap(lat, lon, ANY_DAMAGE) is None:
+            self._notify(f"Bu noktanın {MAX_SNAP_DISTANCE_M:.0f} m yakınında yol yok")
+            return
+        self.sites.append((lat, lon))
+        self.map_view.set_pin(str(len(self.sites)), (lat, lon))
+        self._update_sites_label()
+        self._log(f"Enkaz noktası {len(self.sites)} eklendi")
+        self._refresh_route()
+
+    def _clear_sites(self) -> None:
+        for number in range(1, len(self.sites) + 1):
+            self.map_view.set_pin(str(number), None)
+        self.sites, self.tour = [], None
+        self.map_view.clear_route()
+        self._show_result(None)
+        self._update_sites_label()
+        if self.pages.currentIndex() == 1:
+            self._run_analysis()
+
+    def _update_sites_label(self) -> None:
+        self.sites_label.setText(f"Enkaz noktaları: {len(self.sites)} / {MAX_SITES}")
+        self.clear_sites_button.setEnabled(bool(self.sites))
 
     def _snap_points(self) -> Optional[Tuple[Snap, Snap]]:
         start = self.network.snap_start(*self.points[START])
@@ -464,6 +578,74 @@ class OperationWindow(QMainWindow):
         return start, self.network.snap_end(*self.points[END])
 
     def _calculate(self) -> None:
+        if self.multi:
+            self._calculate_tour()
+        else:
+            self._calculate_route()
+        if self.pages.currentIndex() == 1:
+            self._run_analysis()
+
+    def _snap_tour(self) -> Optional[Tuple[Snap, List[Snap]]]:
+        base = self.network.snap_start(*self.points[START])
+        if base is None:
+            self._notify(
+                f"{POINT_NAMES[START]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında "
+                "geçilebilen yol kalmadı"
+            )
+            return None
+        return base, [self.network.snap_end(*site) for site in self.sites]
+
+    def _calculate_tour(self) -> None:
+        snapped = self._snap_tour()
+        if snapped is None:
+            self.map_view.clear_route()
+            self._show_result(None)
+            return
+        base, sites = snapped
+        self.tour = plan_tour(self.network, base, sites, self.ordering, self.algorithm)
+        snaps = [base, *sites]
+        stops = [0, *self.tour.order]
+        self.map_view.show_tour(
+            [(leg, snaps[a], snaps[b]) for leg, a, b in zip(self.tour.legs, stops, stops[1:])]
+        )
+        self._show_tour_result(self.tour)
+        total = "sıra bulunamadı" if self.tour.duration_s == INF else theme.format_duration(self.tour.duration_s)
+        self._log(f"{self.tour.method} sırası: {self._order_text(self.tour)}, {total}")
+
+    @staticmethod
+    def _order_text(tour: Tour) -> str:
+        return " → ".join([START, *map(str, tour.order)])
+
+    def _show_tour_result(self, tour: Tour) -> None:
+        legs = tour.legs
+        complete = tour.duration_s < INF
+        self.result_figure.setVisible(complete)
+        self.result_figure.setText(theme.format_duration(tour.duration_s) if complete else "")
+        distance = theme.format_distance
+        drive = sum(leg.drive_m for leg in legs)
+        walk = sum(leg.walk_m for leg in legs)
+        lines = [f"Sıra: {self._order_text(tour)}"]
+        lines.append(f"Araçla {distance(drive)}, yürüyerek {distance(walk)}" if drive >= 1 else f"Yürüyerek {distance(walk)}")
+        wrong_way = sum(leg.wrong_way_m for leg in legs)
+        if wrong_way >= 1:
+            lines.append(f"Tek yönlü yolda {distance(wrong_way)} ters yönde gidiliyor")
+        lines.append(f"Sıra {tour.method} ile, yollar {self.algorithm} ile bulundu")
+        self._set_wrapped(self.result_detail, "\n".join(lines))
+
+        problems = []
+        if tour.unreachable:
+            names = ", ".join(map(str, tour.unreachable))
+            problems.append(f"{names} numaralı noktaya açık yol yok; sıraya alınmadı.")
+        if not complete:
+            problems.append(
+                "Bütün noktaları dolaşan bir sıra bulunamadı."
+                + (" Greedy bir çıkmaza girdi; Held–Karp'ı dene." if tour.method == "Greedy" else "")
+            )
+        self.result_warning.setVisible(bool(problems))
+        if problems:
+            self._set_wrapped(self.result_warning, " ".join(problems))
+
+    def _calculate_route(self) -> None:
         snaps = self._snap_points()
         if snaps is None:
             # Keep self.route so the route comes back once the damage is cleared.
@@ -486,14 +668,14 @@ class OperationWindow(QMainWindow):
                 f"{theme.format_distance(self.route.total_m)}, "
                 f"{theme.format_number(self.route.visited)} düğüm ziyaret edildi{state}"
             )
-        if self.pages.currentIndex() == 1:
-            self._run_analysis()
 
     def _show_result(self, route: Optional[Route], baseline: Optional[Route] = None) -> None:
         self.result_figure.setVisible(route is not None)
         self.result_warning.setVisible(route is not None and not route.reached)
         if route is None:
             self._set_wrapped(self.result_detail, "Rota hesaplandığında süresi ve uzunluğu burada görünür.")
+            self.result_figure.setVisible(False)
+            self.result_warning.setVisible(False)
             return
 
         distance = theme.format_distance
@@ -575,6 +757,9 @@ class OperationWindow(QMainWindow):
             self._run_analysis()
 
     def _run_analysis(self) -> None:
+        if self.multi:
+            self._run_tour_analysis()
+            return
         if self.network is None or len(self.points) < 2:
             self.analysis_view.show_empty("Önce haritadan başlangıç ve bitiş noktası seç.")
             return
@@ -583,3 +768,14 @@ class OperationWindow(QMainWindow):
             self.analysis_view.show_empty("Başlangıç noktasının yakınında geçilebilen yol kalmadı.")
             return
         self.analysis_view.show_results(benchmark(self.network, *snaps))
+
+    def _run_tour_analysis(self) -> None:
+        if self.network is None or START not in self.points or len(self.sites) < 2:
+            self.analysis_view.show_empty("Önce başlangıç noktası ve en az iki enkaz noktası seç.")
+            return
+        snapped = self._snap_tour()
+        if snapped is None:
+            self.analysis_view.show_empty("Başlangıç noktasının yakınında geçilebilen yol kalmadı.")
+            return
+        rows, note = benchmark_tour(self.network, *snapped)
+        self.analysis_view.show_tour_results(rows, len(self.sites), note)

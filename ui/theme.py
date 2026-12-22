@@ -28,7 +28,7 @@ ACCENT_HOVER = "#86cfff"
 ON_ACCENT = "#06202f"
 
 # Chart series. Validated for colour-blind separation on PANEL.
-SERIES = {"Dijkstra": "#3987e5", "A*": "#d95926"}
+SERIES = {"Dijkstra": "#3987e5", "A*": "#d95926", "Greedy": "#00a888", "Held–Karp": "#9887ef"}
 
 STYLESHEET = f"""
 * {{ font-family: "Segoe UI"; font-size: 13px; color: {TEXT}; }}

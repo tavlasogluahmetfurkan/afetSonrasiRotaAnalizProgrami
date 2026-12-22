@@ -3,6 +3,7 @@
 Run from the project folder:  python -m unittest
 """
 
+import itertools
 import random
 import unittest
 
@@ -16,12 +17,14 @@ from core.algorithms import (
     NO_DAMAGE,
     WRONG_WAY_SPEED,
     astar_search,
+    dijkstra_all,
     dijkstra_search,
     travel_time,
 )
 from core.coordinate_sys import CoordinateTransformer, haversine
 from core.data_manager import RoadNetwork
 from core.routing import benchmark, plan_route
+from core.tour import benchmark_tour, greedy_order, held_karp_order, plan_tour, tour_cost
 
 LAT0, LON0, STEP = 40.98, 29.02, 0.001  # one step is ~111 m north, ~84 m east
 
@@ -288,6 +291,91 @@ class RouteTests(unittest.TestCase):
         self.assertEqual([row.algorithm for row in rows], ["Dijkstra", "A*"])
         self.assertAlmostEqual(rows[0].duration_s, rows[1].duration_s)
         self.assertTrue(all(row.time_ms > 0 and row.memory_kb > 0 for row in rows))
+
+
+def random_matrix(rng, size, unreachable=0.0):
+    return [
+        [0.0 if i == j else (INF if rng.random() < unreachable else rng.uniform(10, 500))
+         for j in range(size)]
+        for i in range(size)
+    ]
+
+
+class OrderingTests(unittest.TestCase):
+    def brute_force(self, matrix):
+        orders = itertools.permutations(range(1, len(matrix)))
+        return min(tour_cost(matrix, order) for order in orders)
+
+    def test_held_karp_matches_trying_every_order(self):
+        rng = random.Random(8)
+        for size in range(1, 8):
+            for _ in range(25):
+                matrix = random_matrix(rng, size, unreachable=0.15)
+                order, cost = held_karp_order(matrix)
+                expected = self.brute_force(matrix)
+                self.assertEqual(cost, expected) if expected == INF else self.assertAlmostEqual(cost, expected)
+                if cost < INF:
+                    self.assertEqual(sorted(order), list(range(1, size)))
+                    self.assertAlmostEqual(tour_cost(matrix, order), cost)
+
+    def test_greedy_is_never_better_than_optimal_and_sometimes_worse(self):
+        rng = random.Random(9)
+        worse = 0
+        for _ in range(200):
+            matrix = random_matrix(rng, 7)
+            greedy, greedy_cost = greedy_order(matrix)
+            _, best = held_karp_order(matrix)
+            self.assertAlmostEqual(tour_cost(matrix, greedy), greedy_cost)
+            self.assertGreaterEqual(greedy_cost, best - 1e-9)
+            worse += greedy_cost > best + 1e-9
+        self.assertGreater(worse, 50)
+
+    def test_greedy_falls_into_the_classic_trap(self):
+        # Base at 0 on a straight road, sites at 1, -2 and 4. Greedy takes the nearest
+        # site (1) first and has to cross the base twice: 1 + 3 + 6 = 10. Going to -2
+        # first costs 2 + 3 + 3 = 8.
+        positions = [0, 1, -2, 4]
+        matrix = [[abs(a - b) for b in positions] for a in positions]
+        self.assertEqual(greedy_order(matrix), ([1, 2, 3], 10))
+        self.assertEqual(held_karp_order(matrix), ([2, 1, 3], 8))
+
+
+class TourTests(unittest.TestCase):
+    def setUp(self):
+        self.network = RoadNetwork(build_grid())
+        self.base = self.network.snap_start(*at(0, 0))
+
+    def sites(self, *points):
+        return [self.network.snap_end(*point) for point in points]
+
+    def test_dijkstra_all_agrees_with_single_searches(self):
+        graph = self.network.graph
+        targets = [5, 17, 30, 35]
+        times = dijkstra_all(graph, 0, targets)
+        for target in targets:
+            self.assertAlmostEqual(times[target], dijkstra_search(graph, 0, target).duration)
+
+    def test_tour_legs_add_up_to_the_planned_time(self):
+        sites = self.sites(at(5, 0.5), at(0, 4.5), at(3, 3.3), at(0, 4.2))  # two on one road
+        for method in ("Greedy", "Held–Karp"):
+            tour = plan_tour(self.network, self.base, sites, method)
+            self.assertEqual(sorted(tour.order), [1, 2, 3, 4])
+            self.assertAlmostEqual(sum(leg.duration_s for leg in tour.legs), tour.duration_s, delta=0.01)
+            self.assertTrue(all(leg.reached for leg in tour.legs))
+        self.assertEqual(len(self.network.graph), 36)  # temporary points removed
+
+    def test_unreachable_site_is_left_out(self):
+        self.network.damage_area(*at(5, 5), 120)
+        tour = plan_tour(self.network, self.base, self.sites(at(1, 1.5), at(5, 5)))
+        self.assertEqual(tour.unreachable, [2])
+        self.assertEqual(tour.order, [1])
+        self.assertLess(tour.duration_s, INF)
+
+    def test_benchmark_reports_both_methods(self):
+        rows, note = benchmark_tour(self.network, self.base, self.sites(at(5, 0), at(0, 5), at(5, 5)), repeats=1)
+        self.assertIsNone(note)
+        self.assertEqual([row.method for row in rows], ["Greedy", "Held–Karp"])
+        self.assertGreaterEqual(rows[0].duration_s, rows[1].duration_s - 1e-9)
 
 
 if __name__ == "__main__":

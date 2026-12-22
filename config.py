@@ -12,3 +12,4 @@ WRONG_WAY_SPEED_KMH = 10.0
 
 DAMAGE_RADIUS_M = 50.0  # circle added by one click
 RANDOM_DAMAGE_COUNT = 10  # random spots of each kind, heavy and light
+MAX_SITES = 10  # rescue sites in one trip; Held-Karp grows as 2^n

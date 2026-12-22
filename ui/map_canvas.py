@@ -150,36 +150,50 @@ class InteractiveMap(QGraphicsView):
         self, route: Route, start: Snap, end: Snap, baseline: Optional[Route] = None
     ) -> None:
         self.clear_route()
-
-        def add(coords, pen, z=Z_ROUTE):
-            self._route_items.append(self._add_path(self._polyline(coords), pen, z))
-
         if baseline is not None:
             for leg in baseline.legs:
-                add(leg.coords, _pen(theme.GROUND, 6), Z_BASELINE)
-                add(leg.coords, _pen(theme.BASELINE, 2.5, Qt.PenStyle.DashLine), Z_BASELINE)
+                self._add_line(leg.coords, _pen(theme.GROUND, 6), Z_BASELINE)
+                self._add_line(leg.coords, _pen(theme.BASELINE, 2.5, Qt.PenStyle.DashLine), Z_BASELINE)
+        self._draw_route(route, start, end)
+        self._set_parking([route.parking])
 
+    def show_tour(self, legs: List[Tuple[Route, Snap, Snap]]) -> None:
+        """Draw every leg of a multi-site trip."""
+
+        self.clear_route()
+        for route, start, end in legs:
+            self._draw_route(route, start, end)
+        self._set_parking([route.parking for route, _, _ in legs])
+
+    def _add_line(self, coords: Iterable[LatLon], pen: QPen, z: float = Z_ROUTE) -> None:
+        self._route_items.append(self._add_path(self._polyline(coords), pen, z))
+
+    def _draw_route(self, route: Route, start: Snap, end: Snap) -> None:
         walks = [[(start.lat, start.lon), (start.road_lat, start.road_lon)]]
         walks += [leg.coords for leg in route.legs if leg.on_foot]
         if route.reached:
             walks.append([(end.road_lat, end.road_lon), (end.lat, end.lon)])
         for coords in walks:
-            add(coords, _pen(theme.GROUND, 8))
-            add(coords, _pen(theme.ROUTE, 4.5, Qt.PenStyle.DotLine))
+            self._add_line(coords, _pen(theme.GROUND, 8))
+            self._add_line(coords, _pen(theme.ROUTE, 4.5, Qt.PenStyle.DotLine))
 
         for leg in route.legs:
             if not leg.on_foot:
-                add(leg.coords, _pen(theme.GROUND, 9))
-                add(leg.coords, _pen(theme.ROUTE, 5))
+                self._add_line(leg.coords, _pen(theme.GROUND, 9))
+                self._add_line(leg.coords, _pen(theme.ROUTE, 5))
 
         if not route.reached:
             gap = _pen(theme.DAMAGE, 2.5, Qt.PenStyle.DotLine)
-            add([route.end_point, (end.lat, end.lon)], gap)
-        self.set_pin("P", route.parking)
+            self._add_line([route.end_point, (end.lat, end.lon)], gap)
+
+    def _set_parking(self, places: List[Optional[LatLon]]) -> None:
+        for index, place in enumerate(p for p in places if p is not None):
+            self.set_pin(f"P{index}", place, text="P")
 
     def clear_route(self) -> None:
         self._remove(self._route_items)
-        self.set_pin("P", None)
+        for key in [key for key in self._pins if key.startswith("P")]:
+            self.set_pin(key, None)
 
     def _remove(self, items: List[QGraphicsItem]) -> None:
         for item in items:
@@ -188,7 +202,9 @@ class InteractiveMap(QGraphicsView):
 
     # --- Pins -------------------------------------------------------------
 
-    def set_pin(self, label: str, position: Optional[LatLon]) -> None:
+    def set_pin(self, label: str, position: Optional[LatLon], text: Optional[str] = None) -> None:
+        """Add, move or (position None) remove the pin called label; text defaults to label."""
+
         old = self._pins.pop(label, None)
         if old is not None:
             self.scene().removeItem(old)
@@ -204,14 +220,14 @@ class InteractiveMap(QGraphicsView):
         pin.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         pin.setPos(self._point(*position))
 
-        text = QGraphicsSimpleTextItem(label, pin)
+        caption = QGraphicsSimpleTextItem(text or label, pin)
         font = QFont("Segoe UI")
         font.setPixelSize(13)
         font.setBold(True)
-        text.setFont(font)
-        text.setBrush(QBrush(QColor(theme.GROUND)))
-        bounds = text.boundingRect()
-        text.setPos(-bounds.width() / 2, -20 - bounds.height() / 2)
+        caption.setFont(font)
+        caption.setBrush(QBrush(QColor(theme.GROUND)))
+        bounds = caption.boundingRect()
+        caption.setPos(-bounds.width() / 2, -20 - bounds.height() / 2)
         self._pins[label] = pin
 
     # --- Damage -----------------------------------------------------------

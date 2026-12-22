@@ -2,15 +2,16 @@
 
 **Disaster Response Route Optimization System**
 
-A desktop application demo that simulates earthquake damage using real historical earthquake data from Kaggle and calculates optimal evacuation routes using classic algorithms.
+A desktop application that simulates earthquake damage on the real street network of Moda, Kadıköy (Istanbul) and plans the fastest routes for rescue teams: to one target, or through several rubble sites in the best order.
 
 ## Project Overview
 
 ### What This Project Is
-This is a **basic demonstration project** created for the **BMT317 Algorithms** course to showcase the implementation and comparison of fundamental algorithms including:
-- **Sorting Algorithms**: Bubble Sort, Merge Sort, Quick Sort
-- **Search Algorithms**: Linear Search, Binary Search  
-- **Pathfinding Algorithms**: Dijkstra's Algorithm, A* Search
+A term project for the **BMT317 Algorithms** course. It implements and compares:
+- **Shortest path:** Dijkstra's algorithm (greedy) and A* search (informed, heuristic)
+- **Visiting order of several sites:** Greedy Nearest Neighbor and Held–Karp (dynamic programming)
+
+Every algorithm is written by hand; library routing functions are not used. Run time and peak memory are measured in the application, and a separate experiment measures how they grow from 100 to 50 000 road nodes.
 
 ### The Bigger Vision
 While this project serves as an educational demo, the **original concept** is far more ambitious:
@@ -23,25 +24,7 @@ While this project serves as an educational demo, the **original concept** is fa
 > - **Dynamically update and recalculate optimal routes** for emergency response teams
 > - **Guide first responders** through the safest and fastest paths to victims
 
-This demo represents the **algorithmic foundation** that such a system would require, proving the concept with historical earthquake data and static simulations.
-
----
-
-## Real Earthquake Data from Kaggle
-
-This project uses **actual earthquake data** sourced from Kaggle:
-
-| Dataset Info | Details |
-|--------------|---------|
-| **Source** | [USGS Earthquake Database on Kaggle](https://www.kaggle.com/datasets/usgs/earthquake-database) |
-| **File** | `data/earthquakes.csv` (~500MB) |
-| **Records** | Historical global earthquake events |
-| **Key Fields** | Time, Location, Latitude, Longitude, Magnitude, Depth |
-
-### Data Usage in the Application
-- **Earthquake Simulation**: Real epicenter coordinates and magnitudes are used to simulate damage zones
-- **Algorithm Benchmarking**: Large dataset enables meaningful performance comparisons between sorting algorithms
-- **Location and Magnitude Filtering**: Filter earthquakes by country and magnitude for focused analysis
+This demo represents the **algorithmic foundation** that such a system would require, with damage placed by hand or at random.
 
 ---
 
@@ -49,12 +32,12 @@ This project uses **actual earthquake data** sourced from Kaggle:
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| **GUI** | PyQt6 | Modern dark-themed desktop interface |
-| **Map Engine** | OSMnx + Qt Graphics View | Real street network data from OpenStreetMap |
-| **Graph Processing** | NetworkX | Graph representation and pathfinding |
-| **Geospatial** | GeoPandas | Spatial data handling |
-| **Data Processing** | Pandas | Earthquake CSV data processing |
-| **Visualization** | Qt (QPainter) | Charts and performance analysis, works offline |
+| **GUI** | PyQt6 | Dark-themed desktop interface |
+| **Map Engine** | OSMnx + Qt Graphics View | Real street network and buildings from OpenStreetMap |
+| **Graph** | NetworkX (via OSMnx) | Road network as a directed multigraph; reference solver in tests |
+| **Geospatial** | Shapely, GeoPandas | Snapping clicks to roads, damage areas (STRtree spatial index), buildings |
+| **Visualization** | Qt (QPainter) | Comparison charts, works offline |
+| **Measurement** | `time.perf_counter`, `tracemalloc` | Run time and peak memory |
 
 ## Running
 
@@ -68,6 +51,13 @@ venv\Scripts\python main.py
 
 Run the tests with `venv\Scripts\python -m unittest`, and check the installed packages with `venv\Scripts\python venv_control.py`.
 
+The scalability experiment downloads a larger network once, then writes tables and charts to `docs/deney/`:
+
+```
+venv\Scripts\python -m benchmarks.download_map
+venv\Scripts\python -m benchmarks.scalability
+```
+
 ## Damage Levels
 
 | Level | Map colour | Cars | Pedestrians |
@@ -79,24 +69,19 @@ Routes are chosen by travel time (car 30 km/h, walking 5 km/h, set in `config.py
 
 ## Algorithms Implemented
 
-### Sorting Algorithms
-| Algorithm | Time Complexity | Description |
-|-----------|-----------------|-------------|
-| **Bubble Sort** | O(n²) | Simple comparison-based sort for educational purposes |
-| **Merge Sort** | O(n log n) | Stable divide-and-conquer algorithm |
-| **Quick Sort** | O(n log n) avg | Fast in-place sorting with pivot partitioning |
+### Shortest path (`core/algorithms.py`)
+| Algorithm | Paradigm | Time | Memory | Description |
+|-----------|----------|------|--------|-------------|
+| **Dijkstra** | Greedy | O((V+E) log V) | O(V) | Settles places in order of travel time with a binary heap; always finds the fastest route |
+| **A*** | Informed search | O((V+E) log V) worst case | O(V) | Adds an estimate of the remaining time (straight-line distance at the current speed). The estimate never overshoots, so the route is as fast as Dijkstra's while fewer nodes are opened |
 
-### Search Algorithms
-| Algorithm | Time Complexity | Description |
-|-----------|-----------------|-------------|
-| **Linear Search** | O(n) | Sequential search through unsorted data |
-| **Binary Search** | O(log n) | Efficient search on sorted data |
+### Visiting order of rubble sites (`core/tour.py`)
+Travel times between the base and the sites come from one Dijkstra search per site. The order is then an open, asymmetric travelling-salesman problem on n sites.
 
-### Pathfinding Algorithms
-| Algorithm | Time Complexity | Description |
-|-----------|-----------------|-------------|
-| **Dijkstra** | O((V+E) log V) | Guaranteed shortest path using priority queue |
-| **A*** | O((V+E) log V) | Heuristic-guided search, faster for spatial graphs |
+| Algorithm | Paradigm | Time | Memory | Description |
+|-----------|----------|------|--------|-------------|
+| **Greedy Nearest Neighbor** | Greedy | O(n²) | O(n) | Always goes to the closest unvisited site; fast, not always optimal |
+| **Held–Karp** | Dynamic programming | O(2ⁿ·n²) | O(2ⁿ·n) | Best time for every subset of sites and last site; always optimal, limited to 10 sites in the app |
 
 ## Project Team
 
@@ -110,6 +95,8 @@ Routes are chosen by travel time (car 30 km/h, walking 5 km/h, set in `config.py
 
 ## References
 
-- [Kaggle - USGS Earthquake Database](https://www.kaggle.com/datasets/usgs/earthquake-database)
 - [OpenStreetMap](https://www.openstreetmap.org/)
 - [OSMnx Documentation](https://osmnx.readthedocs.io/)
+- Held, M., Karp, R. M. (1962). A dynamic programming approach to sequencing problems. *Journal of the SIAM*, 10(1), 196–210.
+- Hart, P. E., Nilsson, N. J., Raphael, B. (1968). A formal basis for the heuristic determination of minimum cost paths. *IEEE Transactions on Systems Science and Cybernetics*, 4(2), 100–107.
+- Dijkstra, E. W. (1959). A note on two problems in connexion with graphs. *Numerische Mathematik*, 1, 269–271.

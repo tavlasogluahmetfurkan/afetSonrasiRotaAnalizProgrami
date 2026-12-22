@@ -6,7 +6,7 @@ import random
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 import osmnx as ox
@@ -19,9 +19,6 @@ from core.coordinate_sys import CoordinateTransformer, haversine
 ox.settings.cache_folder = str(Path(__file__).resolve().parent.parent / "cache")
 
 MAX_SNAP_DISTANCE_M = 100.0
-
-# Ids of the temporary nodes; OpenStreetMap ids are positive.
-START_NODE, END_NODE = -1, -2
 
 Edge = Tuple[Any, Any, int]
 
@@ -113,41 +110,38 @@ class RoadNetwork:
         return self.snap(lat, lon, WALKABLE) or self.snap(lat, lon, ANY_DAMAGE)
 
     @contextmanager
-    def connected(self, start: Snap, end: Snap) -> Iterator[Tuple[int, int]]:
-        """Temporarily add both road points to the graph and yield their node ids.
+    def connected(self, *snaps: Snap) -> Iterator[List[int]]:
+        """Temporarily add the snapped road points to the graph and yield their node ids.
 
         Searching between the real points, not the nearest junctions, keeps the first and
-        last stretch in the comparison. The added pieces inherit direction and damage.
+        last stretch in the comparison. Each road segment is split at the points that lie
+        on it, and the pieces inherit the segment's direction and damage.
         """
 
         graph = self.graph
-        segments = {
-            node: (snap, [(a, b, data.get("damage", NO_DAMAGE))
-                          for a, b in ((snap.u, snap.v), (snap.v, snap.u))
-                          for data in (graph.get_edge_data(a, b) or {}).values()])
-            for node, snap in ((START_NODE, start), (END_NODE, end))
-        }
+        ids = [-(index + 1) for index in range(len(snaps))]  # OpenStreetMap ids are positive
+        by_segment: Dict[frozenset, List[int]] = {}
+        for node, snap in zip(ids, snaps):
+            by_segment.setdefault(frozenset((snap.u, snap.v)), []).append(node)
 
         def length(a: Any, b: Any) -> float:
             p, q = graph.nodes[a], graph.nodes[b]
             return haversine(p["y"], p["x"], q["y"], q["x"])
 
-        def link(a: Any, b: Any, damage: int) -> None:
-            graph.add_edge(a, b, length=length(a, b), damage=damage)
-
         try:
-            for node, (snap, pieces) in segments.items():
+            for node, snap in zip(ids, snaps):
                 graph.add_node(node, y=snap.road_lat, x=snap.road_lon)
-                for a, b, damage in pieces:
-                    link(a, node, damage)
-                    link(node, b, damage)
-            if {start.u, start.v} == {end.u, end.v}:
-                for a, _, damage in segments[START_NODE][1]:
-                    forward = length(a, START_NODE) <= length(a, END_NODE)
-                    link(*((START_NODE, END_NODE) if forward else (END_NODE, START_NODE)), damage)
-            yield START_NODE, END_NODE
+            for node in by_segment.values():
+                snap = snaps[-node[0] - 1]
+                for a, b in ((snap.u, snap.v), (snap.v, snap.u)):
+                    for data in list((graph.get_edge_data(a, b) or {}).values()):
+                        damage = data.get("damage", NO_DAMAGE)
+                        chain = [a, *sorted(node, key=lambda n: length(a, n)), b]
+                        for p, q in zip(chain, chain[1:]):
+                            graph.add_edge(p, q, length=length(p, q), damage=damage)
+            yield ids
         finally:
-            graph.remove_nodes_from((START_NODE, END_NODE))
+            graph.remove_nodes_from(ids)
 
     def damage_area(self, lat: float, lon: float, radius_m: float, level: int = HEAVY) -> int:
         """Damage every road segment touching the circle; return how many got worse.

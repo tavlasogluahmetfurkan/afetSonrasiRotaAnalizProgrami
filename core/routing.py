@@ -6,7 +6,7 @@ import statistics
 import time
 import tracemalloc
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from core.algorithms import ALGORITHMS, travel_time
 from core.coordinate_sys import haversine
@@ -75,19 +75,19 @@ class Benchmark:
     success: bool
 
 
-def plan_route(
+def route_between(
     network: RoadNetwork,
-    start: Snap,
-    end: Snap,
+    nodes: Tuple[int, int],
+    snaps: Tuple[Snap, Snap],
     algorithm: str = "Dijkstra",
     ignore_damage: bool = False,
 ) -> Route:
-    """Fastest route between two snapped points."""
+    """Fastest route between two points already added with RoadNetwork.connected."""
 
     graph = network.graph
-    with network.connected(start, end) as ends:
-        result = ALGORITHMS[algorithm](graph, *ends, ignore_damage)
-        points = [(graph.nodes[n]["y"], graph.nodes[n]["x"]) for n in result.path]
+    start, end = snaps
+    result = ALGORITHMS[algorithm](graph, *nodes, ignore_damage)
+    points = [(graph.nodes[n]["y"], graph.nodes[n]["x"]) for n in result.path]
 
     legs: List[Leg] = []
     for a, b, on_foot in zip(points, points[1:], result.on_foot):
@@ -113,37 +113,49 @@ def plan_route(
     )
 
 
-def benchmark(network: RoadNetwork, start: Snap, end: Snap, repeats: int = 15) -> List[Benchmark]:
-    """Measure every algorithm on the same pair of points.
+def plan_route(
+    network: RoadNetwork,
+    start: Snap,
+    end: Snap,
+    algorithm: str = "Dijkstra",
+    ignore_damage: bool = False,
+) -> Route:
+    """Fastest route between two snapped points."""
 
-    Time is the median of several runs. Memory is the real peak allocation, taken in a
-    separate run because tracing slows the search down.
+    with network.connected(start, end) as nodes:
+        return route_between(network, tuple(nodes), (start, end), algorithm, ignore_damage)
+
+
+def measure(function: Callable[[], Any], repeats: int) -> Tuple[Any, float, float]:
+    """Run a function; return its result, the median time (ms) and the peak memory (KB).
+
+    Memory is the real peak allocation, taken in a separate run because tracing slows
+    the code down.
     """
 
+    samples = []
+    for _ in range(repeats):
+        began = time.perf_counter()
+        result = function()
+        samples.append((time.perf_counter() - began) * 1000)
+
+    tracemalloc.start()
+    try:
+        function()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return result, statistics.median(samples), peak / 1024
+
+
+def benchmark(network: RoadNetwork, start: Snap, end: Snap, repeats: int = 15) -> List[Benchmark]:
+    """Measure every algorithm on the same pair of points."""
+
     results = []
-    with network.connected(start, end) as ends:
+    with network.connected(start, end) as nodes:
         for name, search in ALGORITHMS.items():
-            samples = []
-            for _ in range(repeats):
-                began = time.perf_counter()
-                result = search(network.graph, *ends)
-                samples.append((time.perf_counter() - began) * 1000)
-
-            tracemalloc.start()
-            try:
-                search(network.graph, *ends)
-                _, peak = tracemalloc.get_traced_memory()
-            finally:
-                tracemalloc.stop()
-
+            result, time_ms, memory_kb = measure(lambda: search(network.graph, *nodes), repeats)
             results.append(
-                Benchmark(
-                    algorithm=name,
-                    visited=result.visited,
-                    time_ms=statistics.median(samples),
-                    memory_kb=peak / 1024,
-                    duration_s=result.duration,
-                    success=result.success,
-                )
+                Benchmark(name, result.visited, time_ms, memory_kb, result.duration, result.success)
             )
     return results
