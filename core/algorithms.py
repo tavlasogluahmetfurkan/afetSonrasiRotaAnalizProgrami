@@ -1,99 +1,157 @@
-"""Pure-Python Dijkstra and A* (no networkx helpers)."""
+"""Pure-Python Dijkstra and A* (no networkx helpers).
+
+Rotalar süreye göre seçilir. Yola araçla çıkılır; araç herhangi bir düğümde bırakılabilir
+ve kalan yolun tamamı yürünür. Az hasarlı yollar yalnızca yürünerek geçilir. Bu yüzden
+arama düğümler üzerinde değil, (düğüm, yaya mı) durumları üzerinde ilerler.
+
+Acil durum aracı tek yönlü yola ters yönden de girebilir, ama yavaş gider.
+"""
 
 from __future__ import annotations
 
 import heapq
-from typing import Any, Callable, Dict, List, NamedTuple, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
+from config import CAR_SPEED_KMH, WALK_SPEED_KMH, WRONG_WAY_SPEED_KMH
 from core.coordinate_sys import haversine
 
 INF = float("inf")
 
+# Kenarların "damage" değeri; değer yoksa yol sağlamdır.
+NO_DAMAGE, LIGHT, HEAVY = 0, 1, 2
+
+DRIVABLE = (NO_DAMAGE,)
+WALKABLE = (NO_DAMAGE, LIGHT)
+ANY_DAMAGE = (NO_DAMAGE, LIGHT, HEAVY)
+
+CAR_SPEED = CAR_SPEED_KMH / 3.6  # m/s
+WALK_SPEED = WALK_SPEED_KMH / 3.6
+WRONG_WAY_SPEED = WRONG_WAY_SPEED_KMH / 3.6
+
+State = Tuple[Any, bool]  # (düğüm, yaya mı)
+
 
 class SearchResult(NamedTuple):
     path: List[Any]
+    on_foot: List[bool]  # path içindeki her adım için: yürünerek mi geçiliyor
     visited: int
-    distance: float
+    distance: float  # metre
+    wrong_way: float  # aracın tek yönlü yolda ters gittiği metre
+    duration: float  # saniye
     success: bool
 
 
-def get_best_edge_weight(G: Any, u: Any, v: Any, ignore_damage: bool = False) -> float:
-    """İki düğüm arasındaki en kısa açık kenarın uzunluğu (metre); yoksa sonsuz."""
+class Move(NamedTuple):
+    neighbor: Any
+    on_foot: bool
+    length: float  # metre
+    speed: float  # m/s
+
+
+def travel_time(meters: float, on_foot: bool) -> float:
+    return meters / (WALK_SPEED if on_foot else CAR_SPEED)
+
+
+def edge_length(G: Any, u: Any, v: Any, allowed: Tuple[int, ...]) -> float:
+    """u -> v yönünde, hasarı izin verilen düzeyde olan en kısa kenar; yoksa sonsuz."""
 
     best = INF
     for data in (G.get_edge_data(u, v) or {}).values():
-        if data.get("blocked", False) and not ignore_damage:
-            continue
-        best = min(best, float(data.get("length", 1.0)))
+        if data.get("damage", NO_DAMAGE) in allowed and data["length"] < best:
+            best = data["length"]
     return best
 
 
-def heuristic(G: Any, u: Any, v: Any) -> float:
-    """Kuş uçuşu mesafe (metre).
+def _moves(G: Any, node: Any, on_foot: bool, ignore_damage: bool) -> Iterator[Move]:
+    """Bir durumdan yapılabilecek hamleler."""
 
-    Gerçek yol mesafesini asla aşmaz; A*'ın en kısa yolu garanti etmesi buna bağlıdır.
-    """
+    drivable = ANY_DAMAGE if ignore_damage else DRIVABLE
+    walkable = ANY_DAMAGE if ignore_damage else WALKABLE
+    for neighbor in {*G.succ[node], *G.pred[node]}:
+        if not on_foot:
+            length, speed = edge_length(G, node, neighbor, drivable), CAR_SPEED
+            if length == INF:
+                length, speed = edge_length(G, neighbor, node, drivable), WRONG_WAY_SPEED
+            if length < INF:
+                yield Move(neighbor, False, length, speed)
 
-    a, b = G.nodes[u], G.nodes[v]
-    return haversine(a["y"], a["x"], b["y"], b["x"])
+        # Araçtaysa yürümek, aracı burada bırakmak demektir. Yaya için yön fark etmez.
+        length = min(
+            edge_length(G, node, neighbor, walkable), edge_length(G, neighbor, node, walkable)
+        )
+        if length < INF:
+            yield Move(neighbor, True, length, WALK_SPEED)
 
 
-def _reconstruct_path(parents: Dict[Any, Any], end: Any) -> List[Any]:
-    path: List[Any] = []
-    cur = end
-    while cur is not None:
-        path.append(cur)
-        cur = parents[cur]
-    path.reverse()
-    return path
+def _search(G: Any, start: Any, end: Any, ignore_damage: bool, informed: bool) -> SearchResult:
+    """Dijkstra ve A*'ın ortak gövdesi; A* (informed) kuyruğa kalan süre tahminini ekler."""
 
+    target = G.nodes[end]
 
-def _best_first_search(
-    G: Any, start: Any, end: Any, ignore_damage: bool, estimate: Callable[[Any], float]
-) -> SearchResult:
-    """Dijkstra ve A*'ın ortak gövdesi; tek fark kuyruğun öncelik tahminidir."""
+    def air_distance(node: Any) -> float:
+        data = G.nodes[node]
+        return haversine(data["y"], data["x"], target["y"], target["x"])
 
-    queue: List[Tuple[float, Any]] = [(estimate(start), start)]
-    distances: Dict[Any, float] = {start: 0.0}
-    parents: Dict[Any, Any] = {start: None}
+    def estimate(state: State) -> float:
+        # Kuş uçuşu mesafe gerçek yolu aşmaz, yaya da bir daha araca binmez. Tahmin bu
+        # yüzden hep gerçek sürenin altında kalır ve A* en hızlı rotayı garanti eder.
+        return travel_time(air_distance(state[0]), state[1]) if informed else 0.0
+
+    first: State = (start, False)
+    durations: Dict[State, float] = {first: 0.0}
+    parents: Dict[State, Optional[Tuple[State, Move]]] = {first: None}
+    queue: List[Tuple[float, State]] = [(estimate(first), first)]
     visited = set()
+    final: Optional[State] = None
 
     while queue:
         _, current = heapq.heappop(queue)
         if current in visited:
             continue
         visited.add(current)
+        if current[0] == end:
+            final = current
+            break
 
-        if current == end:
-            return SearchResult(
-                _reconstruct_path(parents, end), len(visited), distances[end], True
-            )
-
-        for neighbor in G.neighbors(current):
-            if neighbor in visited:
+        for move in _moves(G, *current, ignore_damage):
+            state = (move.neighbor, move.on_foot)
+            if state in visited:
                 continue
-            weight = get_best_edge_weight(G, current, neighbor, ignore_damage)
-            if weight == INF:
-                continue
-            new_dist = distances[current] + weight
-            if new_dist < distances.get(neighbor, INF):
-                distances[neighbor] = new_dist
-                parents[neighbor] = current
-                heapq.heappush(queue, (new_dist + estimate(neighbor), neighbor))
+            duration = durations[current] + move.length / move.speed
+            if duration < durations.get(state, INF):
+                durations[state] = duration
+                parents[state] = (current, move)
+                heapq.heappush(queue, (duration + estimate(state), state))
 
-    # Hedefe ulaşılamadı: ulaşılabilen düğümler içinde hedefe en yakın olana git.
-    nearest = min(visited, key=lambda n: heuristic(G, n, end))
+    success = final is not None
+    if final is None:
+        # Hedefe ulaşılamadı: ulaşılabilen yerler içinde hedefe en yakın olana git.
+        final = min(visited, key=lambda state: (air_distance(state[0]), durations[state]))
+
+    moves: List[Move] = []
+    state = final
+    while (step := parents[state]) is not None:
+        state, move = step
+        moves.append(move)
+    moves.reverse()
+
     return SearchResult(
-        _reconstruct_path(parents, nearest), len(visited), distances[nearest], False
+        path=[start] + [move.neighbor for move in moves],
+        on_foot=[move.on_foot for move in moves],
+        visited=len({node for node, _ in visited}),
+        distance=sum(move.length for move in moves),
+        wrong_way=sum(move.length for move in moves if move.speed == WRONG_WAY_SPEED),
+        duration=durations[final],
+        success=success,
     )
 
 
 def dijkstra_search(G: Any, start: Any, end: Any, ignore_damage: bool = False) -> SearchResult:
-    return _best_first_search(G, start, end, ignore_damage, lambda _node: 0.0)
+    return _search(G, start, end, ignore_damage, informed=False)
 
 
 def astar_search(G: Any, start: Any, end: Any, ignore_damage: bool = False) -> SearchResult:
-    return _best_first_search(G, start, end, ignore_damage, lambda node: heuristic(G, node, end))
+    return _search(G, start, end, ignore_damage, informed=True)
 
 
 ALGORITHMS: Dict[str, Callable[..., SearchResult]] = {

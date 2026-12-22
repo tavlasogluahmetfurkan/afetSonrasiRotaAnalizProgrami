@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QGraphicsView,
 )
 
+from core.algorithms import HEAVY, LIGHT
 from core.data_manager import RoadNetwork, Snap
 from core.routing import Route
 from ui import theme
@@ -33,6 +34,8 @@ LatLon = Tuple[float, float]
 
 MAJOR_ROADS = ("motorway", "trunk", "primary", "secondary", "tertiary")
 FOOT_WAYS = ("footway", "steps", "path", "pedestrian", "cycleway", "corridor", "track")
+
+DAMAGE_COLORS = {LIGHT: theme.LIGHT_DAMAGE, HEAVY: theme.DAMAGE}
 
 # Drawing order
 Z_BUILDING, Z_ROAD, Z_BLOCKED, Z_DAMAGE, Z_BASELINE, Z_ROUTE, Z_PIN = range(7)
@@ -74,7 +77,7 @@ class InteractiveMap(QGraphicsView):
         self._press_pos: Optional[QPointF] = None
         self._route_items: List[QGraphicsItem] = []
         self._damage_items: List[QGraphicsItem] = []
-        self._blocked_item: Optional[QGraphicsPathItem] = None
+        self._road_damage_items: List[QGraphicsItem] = []
         self._pins = {}
 
     # --- Base map ---------------------------------------------------------
@@ -82,7 +85,7 @@ class InteractiveMap(QGraphicsView):
     def render_map(self, network: RoadNetwork, buildings: Any = None) -> None:
         self.scene().clear()
         self._route_items, self._damage_items, self._pins = [], [], {}
-        self._blocked_item = None
+        self._road_damage_items = []
         self._network = network
 
         if buildings is not None:
@@ -128,7 +131,7 @@ class InteractiveMap(QGraphicsView):
         path = QPainterPath()  # odd-even fill keeps courtyards open
         for ring in (geometry.exterior, *geometry.interiors):
             path.addPolygon(QPolygonF([self._point(lat, lon) for lon, lat, *_ in ring.coords]))
-        item = self._add_path(path, QPen(Qt.PenStyle.NoPen), Z_BUILDING)
+        item = self._add_path(path, _pen(theme.BUILDING_EDGE, 1), Z_BUILDING)
         item.setBrush(QBrush(QColor(theme.BUILDING)))
 
     def _add_path(self, path: QPainterPath, pen: QPen, z: float) -> QGraphicsPathItem:
@@ -152,22 +155,31 @@ class InteractiveMap(QGraphicsView):
             self._route_items.append(self._add_path(self._polyline(coords), pen, z))
 
         if baseline is not None:
-            add(baseline.coords, _pen(theme.GROUND, 6), Z_BASELINE)
-            add(baseline.coords, _pen(theme.BASELINE, 2.5, Qt.PenStyle.DashLine), Z_BASELINE)
+            for leg in baseline.legs:
+                add(leg.coords, _pen(theme.GROUND, 6), Z_BASELINE)
+                add(leg.coords, _pen(theme.BASELINE, 2.5, Qt.PenStyle.DashLine), Z_BASELINE)
 
-        add(route.coords, _pen(theme.GROUND, 9))
-        add(route.coords, _pen(theme.ROUTE, 5))
-
-        walk = _pen(theme.WALK, 2.5, Qt.PenStyle.DotLine)
-        add([(start.lat, start.lon), (start.road_lat, start.road_lon)], walk)
+        walks = [[(start.lat, start.lon), (start.road_lat, start.road_lon)]]
+        walks += [leg.coords for leg in route.legs if leg.on_foot]
         if route.reached:
-            add([(end.road_lat, end.road_lon), (end.lat, end.lon)], walk)
-        else:
+            walks.append([(end.road_lat, end.road_lon), (end.lat, end.lon)])
+        for coords in walks:
+            add(coords, _pen(theme.GROUND, 8))
+            add(coords, _pen(theme.ROUTE, 4.5, Qt.PenStyle.DotLine))
+
+        for leg in route.legs:
+            if not leg.on_foot:
+                add(leg.coords, _pen(theme.GROUND, 9))
+                add(leg.coords, _pen(theme.ROUTE, 5))
+
+        if not route.reached:
             gap = _pen(theme.DAMAGE, 2.5, Qt.PenStyle.DotLine)
-            add([route.coords[-1], (end.lat, end.lon)], gap)
+            add([route.end_point, (end.lat, end.lon)], gap)
+        self.set_pin("P", route.parking)
 
     def clear_route(self) -> None:
         self._remove(self._route_items)
+        self.set_pin("P", None)
 
     def _remove(self, items: List[QGraphicsItem]) -> None:
         for item in items:
@@ -204,32 +216,33 @@ class InteractiveMap(QGraphicsView):
 
     # --- Damage -----------------------------------------------------------
 
-    def add_damage(self, lat: float, lon: float, radius_m: float) -> None:
+    def add_damage(self, lat: float, lon: float, radius_m: float, level: int) -> None:
         circle = QPainterPath()
         circle.addEllipse(self._point(lat, lon), radius_m, radius_m)
-        item = self._add_path(circle, _pen(theme.DAMAGE, 1.5), Z_DAMAGE)
-        fill = QColor(theme.DAMAGE)
+        item = self._add_path(circle, _pen(DAMAGE_COLORS[level], 1.5), Z_DAMAGE + level / 10)
+        fill = QColor(DAMAGE_COLORS[level])
         fill.setAlpha(60)
         item.setBrush(QBrush(fill))
         self._damage_items.append(item)
 
-    def refresh_blocked_roads(self) -> None:
-        """Paint the segments that are closed right now."""
+    def refresh_damaged_roads(self) -> None:
+        """Paint the damaged segments in the colour of their current level."""
 
-        if self._blocked_item is not None:
-            self.scene().removeItem(self._blocked_item)
-            self._blocked_item = None
-        path = QPainterPath()
+        self._remove(self._road_damage_items)
+        paths = {level: QPainterPath() for level in DAMAGE_COLORS}
         for u, v, data in self._network.graph.edges(data=True):
-            if data.get("blocked", False):
+            path = paths.get(data.get("damage"))
+            if path is not None:
                 path.moveTo(self._node_point(u))
                 path.lineTo(self._node_point(v))
-        if not path.isEmpty():
-            self._blocked_item = self._add_path(path, _pen(theme.DAMAGE, 2.5), Z_BLOCKED)
+        for level, path in paths.items():
+            if not path.isEmpty():
+                item = self._add_path(path, _pen(DAMAGE_COLORS[level], 2.5), Z_BLOCKED + level / 10)
+                self._road_damage_items.append(item)
 
     def clear_damage(self) -> None:
         self._remove(self._damage_items)
-        self.refresh_blocked_roads()
+        self.refresh_damaged_roads()
 
     # --- View -------------------------------------------------------------
 

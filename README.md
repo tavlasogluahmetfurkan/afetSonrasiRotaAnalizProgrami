@@ -68,6 +68,15 @@ venv\Scripts\python main.py
 
 Run the tests with `venv\Scripts\python -m unittest`, and check the installed packages with `venv\Scripts\python venv_control.py`.
 
+## Damage Levels
+
+| Level | Map colour | Cars | Pedestrians |
+|-------|------------|------|-------------|
+| **Heavy** | Red | Closed | Closed |
+| **Light** | Yellow | Closed | Open |
+
+Routes are chosen by travel time (car 30 km/h, walking 5 km/h, set in `config.py`). Emergency vehicles may enter a one-way road from the wrong end at 10 km/h, so they do it only when it saves time. The car can be left anywhere, and the rest of the trip is then walked; crossing a lightly damaged road requires it. The search compares this with driving around the damage and picks the faster option.
+
 ## Algorithms Implemented
 
 ### Sorting Algorithms

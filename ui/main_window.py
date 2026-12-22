@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, Union
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -24,8 +24,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from config import DAMAGE_RADIUS_M, DEFAULT_LOCATION, WINDOW_SIZE, WINDOW_TITLE
-from core.algorithms import ALGORITHMS
+from config import (
+    DAMAGE_RADIUS_M,
+    DEFAULT_LOCATION,
+    RANDOM_DAMAGE_COUNT,
+    WINDOW_SIZE,
+    WINDOW_TITLE,
+)
+from core.algorithms import ALGORITHMS, ANY_DAMAGE, HEAVY, LIGHT
 from core.data_manager import MAX_SNAP_DISTANCE_M, RoadNetwork, Snap
 from core.routing import Route, benchmark, plan_route
 from ui import theme
@@ -37,6 +43,7 @@ START, END = "A", "B"
 PANEL_WIDTH = 340
 PANEL_TEXT_WIDTH = PANEL_WIDTH - 2 * 18 - 12  # minus margins and scroll bar
 POINT_NAMES = {START: "Başlangıç", END: "Bitiş"}
+DAMAGE_NAMES = {HEAVY: "Ağır hasar", LIGHT: "Az hasar"}
 
 
 def divider() -> QFrame:
@@ -74,7 +81,7 @@ class OperationWindow(QMainWindow):
         self.network: Optional[RoadNetwork] = None
         self.points: Dict[str, Tuple[float, float]] = {}
         self.route: Optional[Route] = None
-        self._mode: Optional[str] = None  # START, END, "damage" or None
+        self._mode: Union[str, int, None] = None  # START, END, HEAVY, LIGHT or None
 
         content = QWidget()
         content.setObjectName("content")
@@ -185,11 +192,21 @@ class OperationWindow(QMainWindow):
 
     def _build_damage_section(self, box: QVBoxLayout) -> None:
         box.addWidget(label("Hasar", "heading"))
-        self.damage_button = QPushButton("Haritada hasar işaretle")
-        self.damage_button.setCheckable(True)
-        self.damage_button.setProperty("role", "damage")
-        self.damage_button.clicked.connect(lambda on: self._set_mode("damage" if on else None))
-        box.addWidget(self.damage_button)
+        self.damage_buttons: Dict[int, QPushButton] = {}
+        kinds = QHBoxLayout()
+        kinds.setSpacing(8)
+        for level, role, tip in (
+            (HEAVY, "heavy", "Yolu herkese kapatır"),
+            (LIGHT, "light", "Yolu araca kapatır, yaya geçebilir"),
+        ):
+            button = QPushButton(f"{DAMAGE_NAMES[level]} ekle")
+            button.setCheckable(True)
+            button.setProperty("role", role)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda on, kind=level: self._set_mode(kind if on else None))
+            kinds.addWidget(button, 1)
+            self.damage_buttons[level] = button
+        box.addLayout(kinds)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -270,10 +287,11 @@ class OperationWindow(QMainWindow):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(4)
         entries = (
-            (theme.ROUTE, "solid", "Rota"),
+            (theme.ROUTE, "solid", "Araçla"),
+            (theme.ROUTE, "dotted", "Yürüyerek"),
             (theme.BASELINE, "dashed", "Hasar öncesi rota"),
-            (theme.WALK, "dotted", "Yola yürüme"),
-            (theme.DAMAGE, "solid", "Kapalı yol"),
+            (theme.DAMAGE, "solid", "Ağır hasar, kapalı"),
+            (theme.LIGHT_DAMAGE, "solid", "Az hasar, yalnız yaya"),
         )
         for row, (color, style, text) in enumerate(entries):
             key = QLabel()
@@ -333,13 +351,14 @@ class OperationWindow(QMainWindow):
 
     # --- Modes and messages -------------------------------------------------
 
-    def _set_mode(self, mode: Optional[str]) -> None:
+    def _set_mode(self, mode: Union[str, int, None]) -> None:
         if self.network is None:
             return
         self._mode = mode
         for key, button in self.pick_buttons.items():
             button.setChecked(mode == key)
-        self.damage_button.setChecked(mode == "damage")
+        for level, button in self.damage_buttons.items():
+            button.setChecked(mode == level)
         self.map_view.set_picking(mode is not None)
         if mode is not None:
             self._show_page(0)
@@ -349,7 +368,8 @@ class OperationWindow(QMainWindow):
         hints = {
             START: "Başlangıç noktası için haritaya tıkla",
             END: "Bitiş noktası için haritaya tıkla",
-            "damage": "Hasarlı bölgelere tıkla. Bitirmek için Esc",
+            HEAVY: "Herkese kapanan yerlere tıkla. Bitirmek için Esc",
+            LIGHT: "Yalnız yayanın geçebileceği yerlere tıkla. Bitirmek için Esc",
         }
         self._banner_timer.stop()
         self.banner.setText(hints.get(self._mode, ""))
@@ -369,8 +389,8 @@ class OperationWindow(QMainWindow):
     # --- Points -----------------------------------------------------------
 
     def _on_map_clicked(self, lat: float, lon: float) -> None:
-        if self._mode == "damage":
-            self._add_damage(lat, lon)
+        if self._mode in DAMAGE_NAMES:
+            self._add_damage(lat, lon, self._mode)
         elif self._mode in (START, END):
             key = self._mode
             if not self._set_point(key, lat, lon):
@@ -380,7 +400,7 @@ class OperationWindow(QMainWindow):
             self._refresh_route()
 
     def _set_point(self, key: str, lat: float, lon: float) -> bool:
-        if self.network.snap(lat, lon, ignore_damage=True) is None:
+        if self.network.snap(lat, lon, ANY_DAMAGE) is None:
             self._notify(
                 f"{POINT_NAMES[key]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında yol yok"
             )
@@ -434,20 +454,14 @@ class OperationWindow(QMainWindow):
             self._run_analysis()
 
     def _snap_points(self) -> Optional[Tuple[Snap, Snap]]:
-        snaps = []
-        for key in (START, END):
-            snap = self.network.snap(*self.points[key])
-            if snap is None and key == END:
-                # Still lead the team as close to the target as the open roads allow.
-                snap = self.network.snap(*self.points[key], ignore_damage=True)
-            if snap is None:
-                self._notify(
-                    f"{POINT_NAMES[key]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında "
-                    "açık yol kalmadı"
-                )
-                return None
-            snaps.append(snap)
-        return snaps[0], snaps[1]
+        start = self.network.snap_start(*self.points[START])
+        if start is None:
+            self._notify(
+                f"{POINT_NAMES[START]} noktasının {MAX_SNAP_DISTANCE_M:.0f} m yakınında "
+                "geçilebilen yol kalmadı"
+            )
+            return None
+        return start, self.network.snap_end(*self.points[END])
 
     def _calculate(self) -> None:
         snaps = self._snap_points()
@@ -461,14 +475,15 @@ class OperationWindow(QMainWindow):
 
             baseline = None
             if self.network.has_damage:
-                before = [self.network.snap(*self.points[k], ignore_damage=True) for k in (START, END)]
+                before = [self.network.snap(*self.points[k], ANY_DAMAGE) for k in (START, END)]
                 baseline = plan_route(self.network, *before, self.algorithm, ignore_damage=True)
 
             self.map_view.show_route(self.route, start, end, baseline)
             self._show_result(self.route, baseline)
             state = "" if self.route.reached else ", hedefe ulaşılamadı"
             self._log(
-                f"{self.route.algorithm}: {theme.format_distance(self.route.total_m)}, "
+                f"{self.route.algorithm}: {theme.format_duration(self.route.duration_s)}, "
+                f"{theme.format_distance(self.route.total_m)}, "
                 f"{theme.format_number(self.route.visited)} düğüm ziyaret edildi{state}"
             )
         if self.pages.currentIndex() == 1:
@@ -478,22 +493,28 @@ class OperationWindow(QMainWindow):
         self.result_figure.setVisible(route is not None)
         self.result_warning.setVisible(route is not None and not route.reached)
         if route is None:
-            self._set_wrapped(self.result_detail, "Rota hesaplandığında uzunluğu burada görünür.")
+            self._set_wrapped(self.result_detail, "Rota hesaplandığında süresi ve uzunluğu burada görünür.")
             return
 
         distance = theme.format_distance
-        self.result_figure.setText(distance(route.total_m))
-        lines = [
-            f"Yolda {distance(route.road_m)}, yola yürüme {distance(route.walk_m)}",
-            f"{route.algorithm} {theme.format_number(route.visited)} düğüm ziyaret etti",
-        ]
+        self.result_figure.setText(theme.format_duration(route.duration_s))
+        lines = [f"Yürüyerek {distance(route.walk_m)}"]
+        if route.drive_m >= 1:
+            lines = [f"Araçla {distance(route.drive_m)}, yürüyerek {distance(route.walk_m)}"]
+        if route.wrong_way_m >= 1:
+            lines.append(f"Tek yönlü yolda {distance(route.wrong_way_m)} ters yönde gidiliyor")
+        if route.parking is not None:
+            lines.append("Araç P noktasında bırakılıyor, kalanı yürünüyor")
+        elif route.legs[0].on_foot:
+            lines.append("Rotanın tamamı yürünüyor")
         if baseline is not None and baseline.reached and route.reached:
-            extra = route.total_m - baseline.total_m
+            extra = route.duration_s - baseline.duration_s
             if abs(extra) < 1:
-                lines.append("Hasar öncesiyle aynı uzunlukta")
+                lines.append("Hasar öncesiyle aynı sürede")
             else:
                 word = "uzun" if extra > 0 else "kısa"
-                lines.append(f"Hasar öncesinden {distance(abs(extra))} daha {word}")
+                lines.append(f"Hasar öncesinden {theme.format_duration(abs(extra))} daha {word}")
+        lines.append(f"{route.algorithm} {theme.format_number(route.visited)} düğüm ziyaret etti")
         self._set_wrapped(self.result_detail, "\n".join(lines))
         self._set_wrapped(
             self.result_warning,
@@ -515,19 +536,22 @@ class OperationWindow(QMainWindow):
 
     # --- Damage -----------------------------------------------------------
 
-    def _add_damage(self, lat: float, lon: float) -> None:
-        blocked = self.network.damage_area(lat, lon, DAMAGE_RADIUS_M)
-        self.map_view.add_damage(lat, lon, DAMAGE_RADIUS_M)
-        self._log(f"Hasar eklendi: {blocked} yol parçası daha kapandı")
+    def _add_damage(self, lat: float, lon: float, level: int) -> None:
+        affected = self.network.damage_area(lat, lon, DAMAGE_RADIUS_M, level)
+        self.map_view.add_damage(lat, lon, DAMAGE_RADIUS_M, level)
+        self._log(f"{DAMAGE_NAMES[level]} eklendi: {affected} yol parçası etkilendi")
         self._after_damage_change()
 
     def _simulate_random_disaster(self) -> None:
         self.network.clear_damage()
         self.map_view.clear_damage()
-        pockets, blocked = self.network.scatter_damage(count=10)
-        for pocket in pockets:
-            self.map_view.add_damage(*pocket)
-        self._notify(f"Deprem simülasyonu: {len(pockets)} hasar noktası, {blocked} yol parçası kapandı")
+        for level in (HEAVY, LIGHT):
+            areas, _ = self.network.scatter_damage(RANDOM_DAMAGE_COUNT, level)
+            for area in areas:
+                self.map_view.add_damage(*area, level)
+        self._notify(
+            f"Deprem simülasyonu: {RANDOM_DAMAGE_COUNT} ağır, {RANDOM_DAMAGE_COUNT} az hasarlı nokta"
+        )
         self._after_damage_change()
 
     def _clear_damage(self) -> None:
@@ -538,7 +562,7 @@ class OperationWindow(QMainWindow):
 
     def _after_damage_change(self, has_damage: bool = True) -> None:
         self.clear_button.setEnabled(has_damage)
-        self.map_view.refresh_blocked_roads()
+        self.map_view.refresh_damaged_roads()
         self._refresh_route()
 
     # --- Analysis ---------------------------------------------------------
@@ -556,6 +580,6 @@ class OperationWindow(QMainWindow):
             return
         snaps = self._snap_points()
         if snaps is None:
-            self.analysis_view.show_empty("Başlangıç noktasının yakınında açık yol kalmadı.")
+            self.analysis_view.show_empty("Başlangıç noktasının yakınında geçilebilen yol kalmadı.")
             return
-        self.analysis_view.show_results(benchmark(self.network, snaps[0].node, snaps[1].node))
+        self.analysis_view.show_results(benchmark(self.network, *snaps))

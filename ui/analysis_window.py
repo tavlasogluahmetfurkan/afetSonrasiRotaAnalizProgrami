@@ -92,7 +92,7 @@ class AnalysisView(QWidget):
 
     CHARTS = (
         ("Ziyaret edilen düğüm", "Aramanın taradığı alan"),
-        ("Çalışma süresi", "15 çalıştırmanın ortancası"),
+        ("Hesaplama süresi", "15 çalıştırmanın ortancası"),
         ("En yüksek bellek", "Arama sırasında ayrılan bellek"),
     )
 
@@ -153,7 +153,7 @@ class AnalysisView(QWidget):
 
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(
-            ["Algoritma", "Düğüm", "Süre (ms)", "Bellek (KB)", "Düğümler arası yol"]
+            ["Algoritma", "Düğüm", "Hesaplama (ms)", "Bellek (KB)", "Yoldaki süre"]
         )
         self._table.verticalHeader().hide()
         self._table.verticalHeader().setDefaultSectionSize(36)
@@ -189,7 +189,7 @@ class AnalysisView(QWidget):
                 number(r.visited),
                 number(r.time_ms, 2),
                 number(r.memory_kb),
-                theme.format_distance(r.road_m),
+                theme.format_duration(r.duration_s),
             )
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -216,15 +216,15 @@ class AnalysisView(QWidget):
             return round((new / old - 1) * 100) if old else None
 
         nodes, speed = change(astar.visited, dijkstra.visited), change(astar.time_ms, dijkstra.time_ms)
-        text = "İki algoritma da aynı uzunlukta rotayı buldu. "
+        text = "İki algoritma da aynı sürede varan en hızlı rotayı buldu. "
         if nodes:
             text += f"A*, Dijkstra'dan %{abs(nodes)} daha {'az' if nodes < 0 else 'çok'} düğüm ziyaret etti"
         else:
             text += "İkisi de aynı sayıda düğüm ziyaret etti"
         if speed and abs(speed) >= 5:  # smaller gaps are measurement noise
-            text += f" ve %{abs(speed)} daha {'kısa' if speed < 0 else 'uzun'} sürdü."
+            text += f" ve %{abs(speed)} daha {'kısa' if speed < 0 else 'uzun'} sürede hesapladı."
         else:
-            text += " ve neredeyse aynı sürede bitti."
+            text += " ve neredeyse aynı sürede hesapladı."
         if speed and speed >= 5 and nodes and nodes < 0:
             text += (
                 " A* her düğüm için hedefe uzaklık da hesaplar; kısa rotalarda bu ek iş "

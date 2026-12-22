@@ -12,19 +12,20 @@ TEXT = "#e9ecee"
 TEXT_MUTED = "#a3adb6"
 
 # Map
-BUILDING = "#262c33"
-ROAD_MAJOR = "#6d7882"
-ROAD_MINOR = "#56606a"
-ROAD_FOOT = "#414a53"
-ROUTE = "#f2c14e"
+BUILDING = "#3d4f60"
+BUILDING_EDGE = "#5f7890"
+ROAD_MAJOR = "#a3abb2"
+ROAD_MINOR = "#7b848c"
+ROAD_FOOT = "#565e66"
+ROUTE = "#4cb8ff"
 BASELINE = "#b4bdc5"
-WALK = "#e9ecee"
-DAMAGE = "#eb6263"
+DAMAGE = "#eb6263"  # heavy: closed to everyone
+LIGHT_DAMAGE = "#ffd23f"  # light: passable on foot only
 
 # Interface accents
 ACCENT = ROUTE
-ACCENT_HOVER = "#f7d27a"
-ON_ACCENT = "#1b1608"
+ACCENT_HOVER = "#86cfff"
+ON_ACCENT = "#06202f"
 
 # Chart series. Validated for colour-blind separation on PANEL.
 SERIES = {"Dijkstra": "#3987e5", "A*": "#d95926"}
@@ -62,8 +63,11 @@ QPushButton[role="primary"]:focus {{ border-color: {TEXT}; }}
 QPushButton[role="primary"]:disabled {{
     background: {RAISED}; border-color: {LINE}; color: #6f7983;
 }}
-QPushButton[role="damage"]:checked {{
+QPushButton[role="heavy"]:checked {{
     background: {DAMAGE}; border-color: {DAMAGE}; color: #1d0b0b; font-weight: 600;
+}}
+QPushButton[role="light"]:checked {{
+    background: {LIGHT_DAMAGE}; border-color: {LIGHT_DAMAGE}; color: #1f1a05; font-weight: 600;
 }}
 QPushButton[segment="first"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
 QPushButton[segment="last"] {{
@@ -116,3 +120,19 @@ def format_distance(meters: float) -> str:
     if round(meters) >= 1000:
         return f"{format_number(meters / 1000, 2)} km"
     return f"{format_number(meters)} m"
+
+
+def format_duration(seconds: float) -> str:
+    """45 -> '45 sn', 260 -> '4 dk 20 sn', 4000 -> '1 sa 7 dk'."""
+
+    seconds = round(seconds)
+    if seconds < 60:
+        return f"{seconds} sn"
+    if seconds < 600:
+        minutes, rest = divmod(seconds, 60)
+        return f"{minutes} dk {rest} sn" if rest else f"{minutes} dk"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"{minutes} dk"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} sa {rest} dk" if rest else f"{hours} sa"

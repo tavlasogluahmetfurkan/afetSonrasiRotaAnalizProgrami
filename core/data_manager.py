@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import random
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 import numpy as np
 import osmnx as ox
 import shapely
 
+from core.algorithms import ANY_DAMAGE, DRIVABLE, HEAVY, NO_DAMAGE, WALKABLE
 from core.coordinate_sys import CoordinateTransformer, haversine
 
 # Resolve the cache from the project folder so it is found from any working directory.
 ox.settings.cache_folder = str(Path(__file__).resolve().parent.parent / "cache")
 
 MAX_SNAP_DISTANCE_M = 100.0
+
+# Ids of the temporary nodes; OpenStreetMap ids are positive.
+START_NODE, END_NODE = -1, -2
 
 Edge = Tuple[Any, Any, int]
 
@@ -41,11 +46,11 @@ class Snap:
     lon: float
     road_lat: float
     road_lon: float
-    node: Any  # closer endpoint of the road segment
-    other: Any  # farther endpoint
+    u: Any  # end nodes of the road segment
+    v: Any
 
     @property
-    def walk_m(self) -> float:
+    def access_m(self) -> float:
         return haversine(self.lat, self.lon, self.road_lat, self.road_lon)
 
 
@@ -68,72 +73,116 @@ class RoadNetwork:
         point = shapely.Point(self.transformer.geo_to_screen(lat, lon))
         return point, self._tree.query(point, predicate="dwithin", distance=radius_m)
 
-    def is_blocked(self, edge: Edge) -> bool:
-        return bool(self.graph.edges[edge].get("blocked", False))
+    def damage_level(self, edge: Edge) -> int:
+        return self.graph.edges[edge].get("damage", NO_DAMAGE)
 
     @property
     def has_damage(self) -> bool:
-        return any(self.is_blocked(edge) for edge in self._edges)
+        return any(self.damage_level(edge) != NO_DAMAGE for edge in self._edges)
 
     def snap(
         self,
         lat: float,
         lon: float,
-        ignore_damage: bool = False,
+        allowed: Tuple[int, ...] = WALKABLE,
         max_distance_m: float = MAX_SNAP_DISTANCE_M,
     ) -> Optional[Snap]:
-        """Nearest open road to a location, or None when there is none close enough."""
+        """Nearest road whose damage level is allowed, or None when none is close enough."""
 
         point, candidates = self._edges_within(lat, lon, max_distance_m)
-        if not ignore_damage:
-            candidates = [i for i in candidates if not self.is_blocked(self._edges[i])]
-        if len(candidates) == 0:
+        candidates = [i for i in candidates if self.damage_level(self._edges[i]) in allowed]
+        if not candidates:
             return None
 
         best = candidates[int(np.argmin(shapely.distance(self._lines[candidates], point)))]
         line = self._lines[best]
         u, v, _ = self._edges[best]
-        along = line.project(point)
-        on_road = line.interpolate(along)
+        on_road = line.interpolate(line.project(point))
         road_lat, road_lon = self.transformer.screen_to_geo(on_road.x, on_road.y)
-        node, other = (u, v) if along <= line.length / 2 else (v, u)
-        return Snap(lat, lon, road_lat, road_lon, node, other)
+        return Snap(lat, lon, road_lat, road_lon, u, v)
 
-    def damage_area(self, lat: float, lon: float, radius_m: float) -> int:
-        """Block every road segment touching the circle; return how many were newly blocked.
+    def snap_start(self, lat: float, lon: float) -> Optional[Snap]:
+        """The car waits on an undamaged road; without one the trip starts on foot."""
 
-        The two directions of a road count as one segment.
+        return self.snap(lat, lon, DRIVABLE) or self.snap(lat, lon, WALKABLE)
+
+    def snap_end(self, lat: float, lon: float) -> Optional[Snap]:
+        """Nearest passable road. If all are closed, the closed one, so that a route can
+        still lead as close to the target as possible."""
+
+        return self.snap(lat, lon, WALKABLE) or self.snap(lat, lon, ANY_DAMAGE)
+
+    @contextmanager
+    def connected(self, start: Snap, end: Snap) -> Iterator[Tuple[int, int]]:
+        """Temporarily add both road points to the graph and yield their node ids.
+
+        Searching between the real points, not the nearest junctions, keeps the first and
+        last stretch in the comparison. The added pieces inherit direction and damage.
+        """
+
+        graph = self.graph
+        segments = {
+            node: (snap, [(a, b, data.get("damage", NO_DAMAGE))
+                          for a, b in ((snap.u, snap.v), (snap.v, snap.u))
+                          for data in (graph.get_edge_data(a, b) or {}).values()])
+            for node, snap in ((START_NODE, start), (END_NODE, end))
+        }
+
+        def length(a: Any, b: Any) -> float:
+            p, q = graph.nodes[a], graph.nodes[b]
+            return haversine(p["y"], p["x"], q["y"], q["x"])
+
+        def link(a: Any, b: Any, damage: int) -> None:
+            graph.add_edge(a, b, length=length(a, b), damage=damage)
+
+        try:
+            for node, (snap, pieces) in segments.items():
+                graph.add_node(node, y=snap.road_lat, x=snap.road_lon)
+                for a, b, damage in pieces:
+                    link(a, node, damage)
+                    link(node, b, damage)
+            if {start.u, start.v} == {end.u, end.v}:
+                for a, _, damage in segments[START_NODE][1]:
+                    forward = length(a, START_NODE) <= length(a, END_NODE)
+                    link(*((START_NODE, END_NODE) if forward else (END_NODE, START_NODE)), damage)
+            yield START_NODE, END_NODE
+        finally:
+            graph.remove_nodes_from((START_NODE, END_NODE))
+
+    def damage_area(self, lat: float, lon: float, radius_m: float, level: int = HEAVY) -> int:
+        """Damage every road segment touching the circle; return how many got worse.
+
+        Light damage never repairs heavy damage. The two directions of a road count as one.
         """
 
         _, hits = self._edges_within(lat, lon, radius_m)
-        newly_blocked = set()
+        worsened = set()
         for i in hits:
-            u, v, _ = edge = self._edges[i]
-            data = self.graph.edges[edge]
-            if not data.get("blocked", False):
-                data["blocked"] = True
-                newly_blocked.add(frozenset((u, v)))
-        return len(newly_blocked)
+            edge = self._edges[i]
+            if self.damage_level(edge) < level:
+                self.graph.edges[edge]["damage"] = level
+                worsened.add(frozenset(edge[:2]))
+        return len(worsened)
 
     def scatter_damage(
-        self, count: int = 10, rng: Optional[random.Random] = None
+        self, count: int, level: int = HEAVY, rng: Optional[random.Random] = None
     ) -> Tuple[List[Tuple[float, float, float]], int]:
-        """Block small debris pockets (15-20 m) centred on random road segments.
+        """Damage small areas (15-20 m) centred on random road segments.
 
-        Returns the (lat, lon, radius_m) pockets and the number of blocked segments.
+        Returns the (lat, lon, radius_m) areas and the number of segments that got worse.
         """
 
         rng = rng or random.Random()
-        pockets = []
-        blocked = 0
+        areas = []
+        worsened = 0
         for i in rng.sample(range(len(self._edges)), min(count, len(self._edges))):
             middle = self._lines[i].interpolate(0.5, normalized=True)
             lat, lon = self.transformer.screen_to_geo(middle.x, middle.y)
             radius = rng.uniform(15.0, 20.0)
-            blocked += self.damage_area(lat, lon, radius)
-            pockets.append((lat, lon, radius))
-        return pockets, blocked
+            worsened += self.damage_area(lat, lon, radius, level)
+            areas.append((lat, lon, radius))
+        return areas, worsened
 
     def clear_damage(self) -> None:
         for edge in self._edges:
-            self.graph.edges[edge].pop("blocked", None)
+            self.graph.edges[edge].pop("damage", None)
