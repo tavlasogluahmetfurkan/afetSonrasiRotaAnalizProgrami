@@ -12,3 +12,6 @@ env/
 benchmarks/cache/
 
 .vscode/
+
+# Submission package
+teslim/

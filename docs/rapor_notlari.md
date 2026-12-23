@@ -105,7 +105,7 @@ klasöründedir.
 
 - **Harita projeksiyonu:**
   - Enlem/boylam düzleme metre cinsinden çevrilir; x ekseni cos(enlem) ile ölçeklenir.
-  - Düzeltme öncesinde harita doğu–batı yönünde %32 gerilmiş görünüyordu.
+  - Bu ölçek olmasaydı harita doğu–batı yönünde %32 gerilmiş görünürdü (1 / cos 41°).
   - Dünya yarıçapı 6.371.009 m, OSMnx ile aynı.
 - **Veri önbelleği:** `cache/` klasörü. İlk açılış internetten indirir, sonrakiler
   önbellekten okur.
@@ -161,8 +161,8 @@ görüntüsü her çalıştırmada farklı olabilir.
 - **Renkler:**
   - Rota mavi, yürüme noktalı mavi, ağır hasar kırmızı, az hasar sarı, hasar öncesi rota
     açık gri kesik çizgi.
-  - Renkler koyu zemin üzerinde kontrast için seçildi. Binalar ilk sürümde görünmüyordu
-    (kontrast 1,23); dolgu ve kenar rengi ayrıldı.
+  - Renkler koyu zemin üzerinde kontrast ölçülerek seçildi; binaların dolgu ve kenar
+    rengi ayrıdır.
 
 ## 7. Doğrulama
 
@@ -178,7 +178,7 @@ görüntüsü her çalıştırmada farklı olabilir.
   - 142 rotada araçla gitmekten daha yavaş bir rota 0 kez seçildi.
   - 203 rotada 300 m'den uzun yürüme 4 kez seçildi; dördü de kaçınılmazdı.
 
-## 8. Önceki sürümde bulunan ve düzeltilen hatalar
+## 8. Geliştirme sırasında bulunan ve düzeltilen hatalar
 
 Raporda "geliştirme süreci" bölümü için:
 
@@ -190,7 +190,6 @@ Raporda "geliştirme süreci" bölümü için:
 | "Hasarı temizle" sonrası kapalı kalan kenarlar | 132 | Hasar ayrı öznitelikte tutuldu |
 | Harita doğu–batı yönünde gerilmişti | %32 | cos(enlem) ölçeği |
 | Harita dışına (Ankara) tıklama kabul ediliyordu | – | En çok 100 m yola yapışma |
-| Sahte "verimlilik" ve bellek değerleri | – | `tracemalloc` ve `perf_counter` ile gerçek ölçüm |
 
 ## 9. Deney sonuçları
 

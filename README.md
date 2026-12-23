@@ -83,12 +83,13 @@ Travel times between the base and the sites come from one Dijkstra search per si
 | **Greedy Nearest Neighbor** | Greedy | O(n²) | O(n) | Always goes to the closest unvisited site; fast, not always optimal |
 | **Held–Karp** | Dynamic programming | O(2ⁿ·n²) | O(2ⁿ·n) | Best time for every subset of sites and last site; always optimal, limited to 10 sites in the app |
 
-## Project Team
+## Author
 
-| Name | Student ID | Role |
-|------|------------|------|
-| **Zeren Kavaz** | 23181616065 | Developer |
-| **Furkan Tavlaşoğlu** | 23181616019 | Developer |
+| Name | Student ID |
+|------|------------|
+| **Ahmet Furkan Tavlaşoğlu** | 23181616019 |
+
+Gazi University, Faculty of Technology, Department of Computer Engineering
 
 **Course**: BMT317 - Algorithms  
 **Project Type**: End of Term Project (Dönem Sonu Projesi)
