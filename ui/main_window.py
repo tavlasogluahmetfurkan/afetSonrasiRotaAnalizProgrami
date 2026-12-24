@@ -629,6 +629,11 @@ class OperationWindow(QMainWindow):
         wrong_way = sum(leg.wrong_way_m for leg in legs)
         if wrong_way >= 1:
             lines.append(f"Tek yönlü yolda {distance(wrong_way)} ters yönde gidiliyor")
+        left = next((i for i, leg in enumerate(legs) if leg.legs[-1].on_foot), None)
+        if left is not None:
+            site = tour.order[left]
+            rest = "" if left == len(legs) - 1 else "; sonraki noktalara yürünüyor"
+            lines.append(f"Araç {site} numaralı noktaya giderken P'de bırakılıyor{rest}")
         lines.append(f"Sıra {tour.method} ile, yollar {self.algorithm} ile bulundu")
         self._set_wrapped(self.result_detail, "\n".join(lines))
 

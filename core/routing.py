@@ -81,12 +81,18 @@ def route_between(
     snaps: Tuple[Snap, Snap],
     algorithm: str = "Dijkstra",
     ignore_damage: bool = False,
+    on_foot: bool = False,
+    keep_car: bool = False,
 ) -> Route:
-    """Fastest route between two points already added with RoadNetwork.connected."""
+    """Fastest route between two points already added with RoadNetwork.connected.
+
+    on_foot: the team has no car and walks all the way.
+    keep_car: the car must still be with the team at the end (it is needed later).
+    """
 
     graph = network.graph
     start, end = snaps
-    result = ALGORITHMS[algorithm](graph, *nodes, ignore_damage)
+    result = ALGORITHMS[algorithm](graph, *nodes, ignore_damage, on_foot, keep_car)
     points = [(graph.nodes[n]["y"], graph.nodes[n]["x"]) for n in result.path]
 
     legs: List[Leg] = []
@@ -98,7 +104,7 @@ def route_between(
         else:
             legs.append(Leg(on_foot, [a, b]))
     if not legs:  # already there, or nowhere to go
-        legs = [Leg(False, [points[0], points[0]])]
+        legs = [Leg(on_foot, [points[0], points[0]])]
 
     access_m = start.access_m + (end.access_m if result.success else 0.0)
     return Route(

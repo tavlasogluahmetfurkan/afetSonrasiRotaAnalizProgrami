@@ -100,7 +100,7 @@ klasöründedir.
 | Shapely | 2.0.2 | `core/data_manager.py` | yol geometrisi, STRtree uzamsal indeks, hasar kesişimi |
 | NumPy | 1.26.4 | dolaylı | OSMnx/Shapely bağımlılığı |
 | networkx | OSMnx ile gelir | grafik veri yapısı, testlerde referans | MultiDiGraph |
-| unittest | standart kütüphane | `tests/test_core.py` | 29 birim testi |
+| unittest | standart kütüphane | `tests/test_core.py` | 34 birim testi |
 | tracemalloc, time.perf_counter | standart kütüphane | `core/routing.py` `measure` | bellek ve süre ölçümü |
 
 - **Harita projeksiyonu:**
@@ -126,7 +126,7 @@ ui/main_window.py     ana pencere, sol panel
 ui/map_canvas.py      harita çizimi, rota, hasar, işaretler
 ui/analysis_window.py karşılaştırma sayfası ve çubuk grafikler
 ui/theme.py           renkler, stil, Türkçe sayı/süre biçimleri
-tests/test_core.py    29 birim testi
+tests/test_core.py    34 birim testi
 benchmarks/           ölçeklenebilirlik deneyi ve grafikleri
 ```
 
@@ -166,7 +166,7 @@ görüntüsü her çalıştırmada farklı olabilir.
 
 ## 7. Doğrulama
 
-- **29 birim testi:**
+- **34 birim testi:**
   - Küçük ızgaralarda networkx referansıyla eşitlik.
   - Ters yön, yaya kaçışı, geri dönüş yapmama.
   - Grafiğin planlamadan sonra değişmeden kalması.
@@ -299,7 +299,9 @@ Matrisler Moda'daki gerçek yol sürelerinden alındı; her nokta sayısında 15
 
 - Araç şu an yaya yollarından ve merdivenlerden de geçebiliyor: 203 rotanın 61'inde
   merdiven, araçla gidilen yolun %19'u yaya yolu. Kullanıcıya soruldu, karar bekleniyor.
-- Çok hedefli planda ekibin her noktada aracını yanında bulundurduğu varsayılır. Bir noktada
-  araç bırakılırsa sonraki ayak yeniden araçla başlar.
+- Tek araç kuralı (2026-12-24): araç bir ayakta bırakılırsa sonraki bütün ayaklar yürünür.
+  Held–Karp ve Greedy durumu (nokta, araç var mı) ile çalışır; her nokta çifti için üç süre
+  (aracı koruyarak, en hızlı, yürüyerek). Bırakılan araca geri dönülmez.
+  Moda'da 80 rastgele turda kural ihlali 0; 12 turda araç son ayaktan önce bırakılıyordu.
 - Ters yönde gitme sık kullanılıyor: 203 rotanın 105'inde, ortanca 46 m.
 - Hız sabitleri varsayımdır: araç 30, yaya 5, ters yön 10 km/sa.

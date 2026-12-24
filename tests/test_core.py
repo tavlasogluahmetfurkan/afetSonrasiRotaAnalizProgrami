@@ -18,13 +18,25 @@ from core.algorithms import (
     WRONG_WAY_SPEED,
     astar_search,
     dijkstra_all,
+    dijkstra_modes,
     dijkstra_search,
     travel_time,
 )
 from core.coordinate_sys import CoordinateTransformer, haversine
 from core.data_manager import RoadNetwork
 from core.routing import benchmark, plan_route
-from core.tour import benchmark_tour, greedy_order, held_karp_order, plan_tour, tour_cost
+from core.tour import (
+    MODES,
+    TravelTimes,
+    benchmark_tour,
+    greedy_order,
+    greedy_tour,
+    held_karp_order,
+    held_karp_tour,
+    plan_tour,
+    tour_cost,
+    tour_time,
+)
 
 LAT0, LON0, STEP = 40.98, 29.02, 0.001  # one step is ~111 m north, ~84 m east
 
@@ -376,6 +388,101 @@ class TourTests(unittest.TestCase):
         self.assertIsNone(note)
         self.assertEqual([row.method for row in rows], ["Greedy", "Held–Karp"])
         self.assertGreaterEqual(rows[0].duration_s, rows[1].duration_s - 1e-9)
+
+
+def random_times(rng, size):
+    """Travel times where keeping the car is sometimes slower or impossible."""
+
+    fastest = [[0.0 if i == j else rng.uniform(10, 500) for j in range(size)] for i in range(size)]
+    keep, walk = [], []
+    for i in range(size):
+        keep.append([])
+        walk.append([])
+        for j in range(size):
+            roll, value = rng.random(), fastest[i][j]
+            keep[i].append(value if i == j or roll < 0.5 else (value + rng.uniform(1, 300) if roll < 0.85 else INF))
+            walk[i].append(value * rng.uniform(2, 6))
+    return TravelTimes(keep, fastest, walk)
+
+
+class CarTourTests(unittest.TestCase):
+    """One car for the whole trip: once it is left on the road, the rest is walked."""
+
+    def brute_force(self, times):
+        sites = len(times.keep) - 1
+        return min(
+            (tour_time(times, order, modes)
+             for order in itertools.permutations(range(1, sites + 1))
+             for modes in itertools.product(MODES, repeat=sites)),
+            default=0.0,
+        )
+
+    def test_held_karp_matches_trying_every_order_and_mode(self):
+        rng = random.Random(11)
+        for size in range(1, 6):
+            for _ in range(25):
+                times = random_times(rng, size)
+                order, modes, cost = held_karp_tour(times)
+                self.assertAlmostEqual(cost, self.brute_force(times))
+                self.assertEqual(sorted(order), list(range(1, size)))
+                self.assertAlmostEqual(tour_time(times, order, modes), cost)
+
+    def test_with_the_car_always_kept_it_is_the_classic_algorithm(self):
+        rng = random.Random(12)
+        for _ in range(30):
+            matrix = random_matrix(rng, 6)
+            never = [[INF] * 6 for _ in range(6)]
+            _, _, cost = held_karp_tour(TravelTimes(matrix, matrix, never))
+            self.assertAlmostEqual(cost, held_karp_order(matrix)[1])
+
+    def test_greedy_is_never_better_than_optimal(self):
+        rng = random.Random(13)
+        for _ in range(100):
+            times = random_times(rng, 6)
+            order, modes, cost = greedy_tour(times)
+            self.assertAlmostEqual(tour_time(times, order, modes), cost)
+            self.assertGreaterEqual(cost, held_karp_tour(times)[2] - 1e-9)
+
+    def test_modes_agree_with_single_searches(self):
+        network = RoadNetwork(build_grid())
+        network.damage_area(*at(3, 3.5), 10, LIGHT)  # the car cannot use road 21-22
+        graph, targets = network.graph, [5, 21, 22, 35]
+        by_car = dijkstra_modes(graph, 0, targets)
+        on_foot = dijkstra_modes(graph, 0, targets, on_foot=True)
+        for target in targets:
+            keep, fastest = by_car[target]
+            self.assertAlmostEqual(keep, dijkstra_search(graph, 0, target, keep_car=True).duration)
+            self.assertAlmostEqual(fastest, dijkstra_search(graph, 0, target).duration)
+            self.assertEqual(on_foot[target][0], INF)
+            self.assertAlmostEqual(on_foot[target][1], dijkstra_search(graph, 0, target, on_foot=True).duration)
+
+    def test_after_the_car_is_left_every_leg_is_walked(self):
+        # Site 1 lies on a lightly damaged road near the base: the car must stay behind
+        # to reach it. Site 2 is far away. Going to site 1 first (Greedy) means walking all
+        # the way to site 2; Held–Karp drives to site 2 first and leaves the car last.
+        network = RoadNetwork(build_grid())
+        network.damage_area(*at(0, 1.5), 10, LIGHT)
+        base = network.snap_start(*at(0, 0))
+        sites = [network.snap_end(*at(0, 1.5)), network.snap_end(*at(5, 5))]
+
+        best = plan_tour(network, base, sites, "Held–Karp")
+        self.assertEqual(best.order, [2, 1])
+        self.assertTrue(all(not leg.on_foot for leg in best.legs[0].legs))
+        self.assertIsNotNone(best.legs[1].parking)
+
+        greedy = plan_tour(network, base, sites, "Greedy")
+        self.assertEqual(greedy.order, [1, 2])
+        self.assertEqual(greedy.legs[1].drive_m, 0)
+        self.assertGreater(greedy.duration_s, best.duration_s)
+
+        for tour in (best, greedy):
+            self.assertAlmostEqual(sum(leg.duration_s for leg in tour.legs), tour.duration_s, delta=0.01)
+            car_left = False
+            for leg in tour.legs:
+                if car_left:
+                    self.assertEqual(leg.drive_m, 0)
+                car_left = car_left or leg.legs[-1].on_foot
+        self.assertEqual(len(network.graph), 36)
 
 
 if __name__ == "__main__":

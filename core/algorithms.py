@@ -90,14 +90,16 @@ def _explore(
     estimate: Callable[[State], float],
     durations: Dict[State, float],
     parents: Dict[State, Optional[Tuple[State, Move]]],
+    on_foot: bool = False,
 ) -> Iterator[State]:
     """Durumları en kısa süre sırasıyla kesinleştirir ve her birini verir.
 
     Bir durum kuyruktan çıktığında süresi artık değişmez (Dijkstra'nın açgözlü seçimi).
     A* için kuyruğun sırası, kalan süre tahmini (estimate) eklenerek belirlenir.
+    on_foot: yola yaya çıkılır (aracını daha önce bırakmış bir ekip).
     """
 
-    first: State = (start, False)
+    first: State = (start, on_foot)
     durations[first] = 0.0
     parents[first] = None
     queue: List[Tuple[float, State]] = [(estimate(first), first)]
@@ -121,8 +123,19 @@ def _explore(
                 heapq.heappush(queue, (duration + estimate(state), state))
 
 
-def _search(G: Any, start: Any, end: Any, ignore_damage: bool, informed: bool) -> SearchResult:
-    """Dijkstra ve A*'ın ortak gövdesi; A* (informed) kuyruğa kalan süre tahminini ekler."""
+def _search(
+    G: Any,
+    start: Any,
+    end: Any,
+    ignore_damage: bool,
+    informed: bool,
+    on_foot: bool = False,
+    keep_car: bool = False,
+) -> SearchResult:
+    """Dijkstra ve A*'ın ortak gövdesi; A* (informed) kuyruğa kalan süre tahminini ekler.
+
+    on_foot: yola yaya çıkılır. keep_car: hedefe araçla varılmalı, araç yolda bırakılmaz.
+    """
 
     target = G.nodes[end]
 
@@ -139,9 +152,9 @@ def _search(G: Any, start: Any, end: Any, ignore_damage: bool, informed: bool) -
     parents: Dict[State, Optional[Tuple[State, Move]]] = {}
     visited: List[State] = []
     final: Optional[State] = None
-    for state in _explore(G, start, ignore_damage, estimate, durations, parents):
+    for state in _explore(G, start, ignore_damage, estimate, durations, parents, on_foot):
         visited.append(state)
-        if state[0] == end:
+        if state[0] == end and not (keep_car and state[1]):
             final = state
             break
 
@@ -191,12 +204,45 @@ def dijkstra_all(
     return times
 
 
-def dijkstra_search(G: Any, start: Any, end: Any, ignore_damage: bool = False) -> SearchResult:
-    return _search(G, start, end, ignore_damage, informed=False)
+def dijkstra_modes(
+    G: Any, start: Any, targets: Iterable[Any], ignore_damage: bool = False, on_foot: bool = False
+) -> Dict[Any, Tuple[float, float]]:
+    """Tek kaynaktan birden çok hedefe iki süre: (araçla varış, en hızlı varış).
+
+    Araçla varış, aracın hedefte ekiple birlikte olduğu en kısa süredir; en hızlı varış
+    aracın yolda bırakılmasına da izin verir. Yaya çıkan ekibin (on_foot) aracı yoktur.
+    Hedefin araç durumu kesinleşene kadar arama sürer: o durum hiç gelmezse süre sonsuz.
+    """
+
+    targets = list(targets)
+    keep = {target: INF for target in targets}
+    fastest = {target: INF for target in targets}
+    keep_left = set() if on_foot else set(targets)
+    fastest_left = set(targets)
+    durations: Dict[State, float] = {}
+    parents: Dict[State, Optional[Tuple[State, Move]]] = {}
+    for node, walking in _explore(G, start, ignore_damage, lambda _: 0.0, durations, parents, on_foot):
+        if node in fastest_left:
+            fastest[node] = durations[(node, walking)]
+            fastest_left.discard(node)
+        if not walking and node in keep_left:
+            keep[node] = durations[(node, walking)]
+            keep_left.discard(node)
+        if not fastest_left and not keep_left:
+            break
+    return {target: (keep[target], fastest[target]) for target in targets}
 
 
-def astar_search(G: Any, start: Any, end: Any, ignore_damage: bool = False) -> SearchResult:
-    return _search(G, start, end, ignore_damage, informed=True)
+def dijkstra_search(
+    G: Any, start: Any, end: Any, ignore_damage: bool = False, on_foot: bool = False, keep_car: bool = False
+) -> SearchResult:
+    return _search(G, start, end, ignore_damage, False, on_foot, keep_car)
+
+
+def astar_search(
+    G: Any, start: Any, end: Any, ignore_damage: bool = False, on_foot: bool = False, keep_car: bool = False
+) -> SearchResult:
+    return _search(G, start, end, ignore_damage, True, on_foot, keep_car)
 
 
 ALGORITHMS: Dict[str, Callable[..., SearchResult]] = {

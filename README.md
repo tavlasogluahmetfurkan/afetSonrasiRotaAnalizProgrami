@@ -76,7 +76,7 @@ Routes are chosen by travel time (car 30 km/h, walking 5 km/h, set in `config.py
 | **A*** | Informed search | O((V+E) log V) worst case | O(V) | Adds an estimate of the remaining time (straight-line distance at the current speed). The estimate never overshoots, so the route is as fast as Dijkstra's while fewer nodes are opened |
 
 ### Visiting order of rubble sites (`core/tour.py`)
-Travel times between the base and the sites come from one Dijkstra search per site. The order is then an open, asymmetric travelling-salesman problem on n sites.
+Travel times between the base and the sites come from two Dijkstra searches per site, one setting out by car and one on foot. The order is then an open, asymmetric travelling-salesman problem on n sites. The team has one car: once a leg leaves it on the road, every later leg is walked, so both methods track whether the team still has its car.
 
 | Algorithm | Paradigm | Time | Memory | Description |
 |-----------|----------|------|--------|-------------|
